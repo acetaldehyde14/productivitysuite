@@ -53,6 +53,67 @@ fn truncate(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
+/// Tags after which a line break belongs in plain text.
+const BLOCK_TAGS: &[&str] = &[
+    "p",
+    "div",
+    "br",
+    "li",
+    "tr",
+    "table",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "blockquote",
+    "pre",
+    "hr",
+];
+
+/// HTML to plain text with a newline after each block element.
+fn html_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        let Some(len) = rest[start..].find('>') else {
+            break;
+        };
+        let tag = &rest[start + 1..start + len];
+        out.push_str(&rest[..start + len + 1]);
+        let name: String = tag
+            .trim_start_matches('/')
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let closes = tag.starts_with('/') || name == "br" || name == "hr";
+        if closes && BLOCK_TAGS.contains(&name.as_str()) {
+            out.push_str("<br>");
+        }
+        rest = &rest[start + len + 1..];
+    }
+    out.push_str(rest);
+    let text = mail_parser::decoders::html::html_to_text(&out);
+    // Collapse runs of blank lines.
+    let mut cleaned = String::with_capacity(text.len());
+    let mut blank = 0;
+    for line in text.lines().map(str::trim_end) {
+        if line.trim().is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        cleaned.push_str(line);
+        cleaned.push('\n');
+    }
+    cleaned.trim().to_string()
+}
+
 /// First lines of the body, skipping quoted replies, on one line.
 pub fn snippet(text: &str) -> String {
     let joined = text
@@ -117,10 +178,21 @@ pub fn parse(raw: &[u8]) -> Parsed {
         (None, false)
     };
 
-    let body_text = msg
-        .body_text(0)
-        .map(|t| truncate(&t, MAX_TEXT).replace("\r\n", "\n"))
-        .unwrap_or_default();
+    // HTML only mail: build the text ourselves, with line breaks between
+    // blocks, so headings and paragraphs do not run together.
+    let has_text = msg
+        .text_bodies()
+        .any(|p| matches!(p.body, PartType::Text(_)));
+    let body_text = if !has_text && has_html {
+        msg.body_html(0)
+            .map(|h| html_text(truncate(&h, MAX_TEXT * 5)))
+            .map(|t| truncate(&t, MAX_TEXT).to_string())
+            .unwrap_or_default()
+    } else {
+        msg.body_text(0)
+            .map(|t| truncate(&t, MAX_TEXT).replace("\r\n", "\n"))
+            .unwrap_or_default()
+    };
 
     let attachments = msg
         .attachments()
@@ -204,6 +276,23 @@ On Thu, 26 Nov 2026 Sales wrote:\r\n\
         assert!(!html.contains("script"));
         assert!(p.blocked_remote);
         assert!(p.body_text.contains("Plain version"));
+    }
+
+    #[test]
+    fn html_only_mail_keeps_block_breaks() {
+        let raw = "From: a@b.co\r\nSubject: News\r\nContent-Type: text/html\r\n\r\n<h2>Kopi Club Weekly</h2><P>Five ways</P><div>to save</div>\r\n";
+        let p = parse(raw.as_bytes());
+        assert!(
+            p.body_text.contains("Kopi Club Weekly\n"),
+            "{:?}",
+            p.body_text
+        );
+        assert!(!p.body_text.contains("WeeklyFive"));
+        assert!(
+            p.snippet.starts_with("Kopi Club Weekly Five ways"),
+            "{}",
+            p.snippet
+        );
     }
 
     #[test]

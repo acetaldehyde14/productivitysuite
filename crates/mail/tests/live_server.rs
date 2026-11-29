@@ -57,7 +57,9 @@ Content-Type: text/html; charset=utf-8\r\n\r\n<p>Please quote <b>200 pumps</b>.<
             date = chrono::Utc::now().to_rfc2822()
         )
     };
-    s.append("INBOX", None, None, body.as_bytes()).await.unwrap();
+    s.append("INBOX", None, None, body.as_bytes())
+        .await
+        .unwrap();
     s.logout().await.unwrap();
 }
 
@@ -65,7 +67,12 @@ Content-Type: text/html; charset=utf-8\r\n\r\n<p>Please quote <b>200 pumps</b>.<
 #[ignore = "needs a real mail server, see the file header"]
 async fn live_server_round_trip() {
     let pw = SecretString::from(env("PS_LIVE_PASS"));
-    let tls = account(port("PS_LIVE_IMAPS"), Security::Tls, port("PS_LIVE_SMTPS"), Security::Tls);
+    let tls = account(
+        port("PS_LIVE_IMAPS"),
+        Security::Tls,
+        port("PS_LIVE_SMTPS"),
+        Security::Tls,
+    );
     let starttls = account(
         port("PS_LIVE_IMAP_STARTTLS"),
         Security::StartTls,
@@ -90,10 +97,18 @@ async fn live_server_round_trip() {
     let db = Db::open_in_memory().await.unwrap();
     let saved = db.save_account(&tls).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let r = sync::sync_account(&db, dir.path(), &saved, &pw).await.unwrap();
+    let r = sync::sync_account(&db, dir.path(), &saved, &pw)
+        .await
+        .unwrap();
     assert!(r.new_ids.len() >= 2, "{r:?}");
     let list = db
-        .messages(&MessageQuery { view: MailView::Inbox, category: None, search: Some("pumps".into()), limit: 10, offset: 0 })
+        .messages(&MessageQuery {
+            view: MailView::Inbox,
+            category: None,
+            search: Some("pumps".into()),
+            limit: 10,
+            offset: 0,
+        })
         .await
         .unwrap();
     let html = db.message(&list[0].id).await.unwrap();
@@ -104,7 +119,11 @@ async fn live_server_round_trip() {
     println!("synced {} messages", r.new_ids.len());
 
     // A second sync finds nothing new.
-    assert!(sync::sync_account(&db, dir.path(), &saved, &pw).await.unwrap().new_ids.is_empty());
+    assert!(sync::sync_account(&db, dir.path(), &saved, &pw)
+        .await
+        .unwrap()
+        .new_ids
+        .is_empty());
 
     // IDLE: the watcher calls back once on connect, then again on new mail.
     let vault: Arc<dyn Vault> = Arc::new(MemoryVault::default());
@@ -112,18 +131,28 @@ async fn live_server_round_trip() {
     let hits = Arc::new(AtomicUsize::new(0));
     let h = hits.clone();
     let (tx, rx) = tokio::sync::watch::channel(false);
-    let task = tokio::spawn(watch::watch_inbox(saved.clone(), vault, move || {
-        h.fetch_add(1, Ordering::SeqCst);
-    }, rx));
+    let task = tokio::spawn(watch::watch_inbox(
+        saved.clone(),
+        vault,
+        move || {
+            h.fetch_add(1, Ordering::SeqCst);
+        },
+        rx,
+    ));
     wait_for(&hits, 1, Duration::from_secs(15)).await;
     append(&tls, &pw, "Arrived during IDLE", false).await;
     wait_for(&hits, 2, Duration::from_secs(60)).await;
     println!("IDLE noticed new mail");
-    let r = sync::sync_account(&db, dir.path(), &saved, &pw).await.unwrap();
+    let r = sync::sync_account(&db, dir.path(), &saved, &pw)
+        .await
+        .unwrap();
     assert_eq!(r.new_ids.len(), 1);
 
     tx.send(true).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), task).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 async fn wait_for(hits: &AtomicUsize, n: usize, max: Duration) {
