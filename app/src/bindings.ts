@@ -76,6 +76,129 @@ async recentAudit(limit: number) : Promise<Result<AuditEntry[], CmdError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async listAccounts() : Promise<Result<AccountStatus[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_accounts") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Saves an account. A new password goes to the keychain. If the address
+ * changed, the saved password moves to the new keychain name.
+ */
+async saveAccount(account: MailAccount, password: string | null) : Promise<Result<MailAccount, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_account", { account, password }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deleteAccount(id: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_account", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Tries IMAP and SMTP logins. Uses the typed password, or the saved one.
+ */
+async testAccount(account: MailAccount, password: string | null) : Promise<Result<ConnectionTest, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_account", { account, password }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async syncNow() : Promise<Result<number, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_now") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listMessages(query: MessageQuery) : Promise<Result<MessageSummary[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_messages", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getMessage(id: string) : Promise<Result<MessageDetail, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_message", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async mailCounts() : Promise<Result<MailCounts, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("mail_counts") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Marks a message done in the app. Nothing changes on the mail server.
+ */
+async setHandled(id: string, handled: boolean) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_handled", { id, handled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Sorts one message again, right now.
+ */
+async retriage(id: string) : Promise<Result<Triage, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("retriage", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getDigest() : Promise<Result<Digest | null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_digest") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Builds a fresh digest now and returns it.
+ */
+async rebuildDigest() : Promise<Result<Digest, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("rebuild_digest") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Sends a tiny prompt to check the AI settings and key. Returns the reply.
+ */
+async testAi() : Promise<Result<string, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_ai") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -89,16 +212,78 @@ async recentAudit(limit: number) : Promise<Result<AuditEntry[], CmdError>> {
 
 /** user-defined types **/
 
+export type AccountStatus = { account: MailAccount; hasPassword: boolean; lastSyncAt: number | null; lastError: string | null }
+/**
+ * A name and address from a From, To or Cc header.
+ */
+export type Address = { name: string; addr: string }
+/**
+ * Which AI service sorts mail and writes summaries.
+ */
+export type AiProvider = 
+/**
+ * No AI. Mail still syncs, but nothing gets sorted or summarized.
+ */
+"none" | 
+/**
+ * OpenAI's cloud API.
+ */
+"openAi" | 
+/**
+ * Any server that speaks the OpenAI chat API: the user's own AI
+ * machine, LM Studio, vLLM, llama.cpp server and so on.
+ */
+"openAiCompatible" | 
+/**
+ * An Ollama server, on this laptop or on another machine.
+ */
+"ollama"
+export type AiSettings = { provider: AiProvider; 
+/**
+ * Server address. Empty means the provider's default.
+ */
+baseUrl: string; 
+/**
+ * Model name, such as `gpt-4o-mini` or `qwen2.5:7b`.
+ */
+model: string }
 export type AppInfo = { version: string; dataDir: string; database: string }
+/**
+ * What the reader shows about an attachment. Opening attachments comes in
+ * a later phase, through an indexed id and never a raw path.
+ */
+export type AttachmentInfo = { name: string; mime: string; size: number }
 export type AuditEntry = { id: string; 
 /**
  * Unix milliseconds.
  */
 at: number; actor: string; action: string; subject: string | null; detail: string | null }
 /**
+ * What the AI thinks a message is about.
+ */
+export type Category = "quoteRequest" | "order" | "invoice" | "support" | "supplier" | "newsletter" | "personal" | "other"
+/**
  * Error shape the UI receives.
  */
 export type CmdError = { kind: string; message: string }
+export type ConnectionTest = { 
+/**
+ * Error text, or none when IMAP works.
+ */
+imapError: string | null; smtpError: string | null; 
+/**
+ * Messages in the inbox, when IMAP worked.
+ */
+inboxCount: number | null }
+export type Digest = { id: string; createdAt: number; overview: string; items: DigestItem[]; model: string | null }
+/**
+ * One ranked entry in a digest.
+ */
+export type DigestItem = { messageId: string; priority: number; category: Category; from: Address; subject: string; summary: string; 
+/**
+ * Whole days since the message arrived.
+ */
+ageDays: number }
 /**
  * GST can be switched on or off. Each quote and invoice copies these
  * values when it is created, so a later change never alters old documents.
@@ -115,6 +300,73 @@ registrationNo: string }
 export type Job = { id: string; kind: string; payload: JsonValue; status: JobStatus; attempts: number; maxAttempts: number; runAfter: number; lastError: string | null; createdAt: number }
 export type JobStatus = "queued" | "running" | "done" | "failed"
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+/**
+ * One mail account on the company's own server. The password is not
+ * here. It lives in the keychain under [`MailAccount::secret_name`].
+ */
+export type MailAccount = { 
+/**
+ * UUID v7. Empty when the UI creates a new account.
+ */
+id: string; address: string; displayName: string; 
+/**
+ * Login name. Often the same as the address.
+ */
+username: string; imapHost: string; imapPort: number; imapSecurity: Security; smtpHost: string; smtpPort: number; smtpSecurity: Security }
+export type MailCounts = { inbox: number; unread: number; needsReply: number; untriaged: number }
+/**
+ * Which messages a list shows.
+ */
+export type MailView = 
+/**
+ * Everything not marked done.
+ */
+"inbox" | 
+/**
+ * AI says a reply is needed, nobody answered yet, and it is not done.
+ */
+"needsReply" | 
+/**
+ * Marked done in the app.
+ */
+"done"
+/**
+ * Everything the reader needs for one message.
+ */
+export type MessageDetail = ({ id: string; accountId: string; from: Address; subject: string; snippet: string; 
+/**
+ * Date header, or the time it was stored if the header was missing.
+ */
+date: number; seen: boolean; answered: boolean; flagged: boolean; handled: boolean; hasAttachments: boolean; triage: Triage | null }) & { to: Address[]; cc: Address[]; bodyText: string; 
+/**
+ * Sanitized HTML, or none for plain text mail.
+ */
+bodyHtml: string | null; attachments: AttachmentInfo[] }
+export type MessageQuery = { view: MailView; category: Category | null; 
+/**
+ * Matches sender, subject and body text.
+ */
+search: string | null; limit: number; offset: number }
+/**
+ * One row in a message list.
+ */
+export type MessageSummary = { id: string; accountId: string; from: Address; subject: string; snippet: string; 
+/**
+ * Date header, or the time it was stored if the header was missing.
+ */
+date: number; seen: boolean; answered: boolean; flagged: boolean; handled: boolean; hasAttachments: boolean; triage: Triage | null }
+/**
+ * How a connection to the mail server is protected.
+ */
+export type Security = 
+/**
+ * TLS from the first byte. IMAP port 993, SMTP port 465.
+ */
+"tls" | 
+/**
+ * Plain connection upgraded with STARTTLS. IMAP 143, SMTP 587.
+ */
+"starttls"
 /**
  * User settings that the UI edits. Stored as one JSON row in SQLite.
  * 
@@ -133,7 +385,19 @@ currency: string; gst: GstSettings;
 /**
  * When on, every cloud AI provider is disabled.
  */
-localOnly: boolean }
+localOnly: boolean; ai: AiSettings; 
+/**
+ * Local hour (0 to 23) when the daily digest is built.
+ */
+digestHour: number }
+/**
+ * The AI's verdict on one message.
+ */
+export type Triage = { category: Category; 
+/**
+ * 1 high, 2 normal, 3 low.
+ */
+priority: number; needsReply: boolean; summary: string; model: string }
 
 /** tauri-specta globals **/
 

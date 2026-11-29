@@ -10,6 +10,12 @@ pub enum Error {
     #[error("secret store error: {0}")]
     Vault(String),
 
+    #[error("mail server error: {0}")]
+    Mail(String),
+
+    #[error("AI provider error: {0}")]
+    Ai(String),
+
     #[error("invalid input: {0}")]
     Invalid(String),
 

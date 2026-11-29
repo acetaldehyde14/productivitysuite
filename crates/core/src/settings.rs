@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{Error, Result};
+use crate::{AiSettings, Error, Result};
 
 /// User settings that the UI edits. Stored as one JSON row in SQLite.
 ///
@@ -17,6 +17,9 @@ pub struct Settings {
     pub gst: GstSettings,
     /// When on, every cloud AI provider is disabled.
     pub local_only: bool,
+    pub ai: AiSettings,
+    /// Local hour (0 to 23) when the daily digest is built.
+    pub digest_hour: u8,
 }
 
 impl Default for Settings {
@@ -26,6 +29,8 @@ impl Default for Settings {
             currency: "SGD".into(),
             gst: GstSettings::default(),
             local_only: false,
+            ai: AiSettings::default(),
+            digest_hour: 8,
         }
     }
 }
@@ -69,6 +74,17 @@ impl Settings {
                 "enter the GST registration number before turning GST on".into(),
             ));
         }
+        if self.digest_hour > 23 {
+            return Err(Error::Invalid(
+                "the digest hour must be between 0 and 23".into(),
+            ));
+        }
+        self.ai.validate()?;
+        if self.local_only && self.ai.provider.is_cloud() {
+            return Err(Error::Invalid(
+                "local only mode is on, so pick a local AI provider or turn it off".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -107,6 +123,22 @@ mod tests {
             ..Settings::default()
         };
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn local_only_blocks_cloud_ai() {
+        let mut s = Settings {
+            local_only: true,
+            ai: AiSettings {
+                provider: crate::AiProvider::OpenAi,
+                base_url: String::new(),
+                model: "gpt-4o-mini".into(),
+            },
+            ..Settings::default()
+        };
+        assert!(s.validate().is_err());
+        s.ai.provider = crate::AiProvider::Ollama;
+        s.validate().unwrap();
     }
 
     #[test]
