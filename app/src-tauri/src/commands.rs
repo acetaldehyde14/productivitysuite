@@ -3,14 +3,16 @@
 //! Secrets only ever go in: there is no command that returns a stored
 //! password or API key to the UI.
 
-use ps_core::Settings;
-use ps_store::{Actor, AuditEntry, Job};
+use ps_core::{MailAccount, Settings};
+use ps_store::{
+    Actor, AuditEntry, Digest, Job, MailCounts, MessageDetail, MessageQuery, MessageSummary, Triage,
+};
 use ps_vault::SecretString;
 use serde::Serialize;
 use specta::Type;
 use tauri::State;
 
-use crate::AppState;
+use crate::{services, AppState};
 
 /// Error shape the UI receives.
 #[derive(Debug, Serialize, Type)]
@@ -25,6 +27,8 @@ impl From<ps_core::Error> for CmdError {
         let kind = match &e {
             ps_core::Error::Database(_) => "database",
             ps_core::Error::Vault(_) => "vault",
+            ps_core::Error::Mail(_) => "mail",
+            ps_core::Error::Ai(_) => "ai",
             ps_core::Error::Invalid(_) => "invalid",
             ps_core::Error::NotFound(_) => "notFound",
             ps_core::Error::Io(_) => "io",
@@ -66,7 +70,14 @@ pub async fn get_settings(state: State<'_, AppState>) -> CmdResult<Settings> {
 #[tauri::command]
 #[specta::specta]
 pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> CmdResult<()> {
-    Ok(state.db.save_settings(&settings).await?)
+    state.db.save_settings(&settings).await?;
+    // The AI or the digest hour may have changed.
+    services::schedule_digest(&state.db, &state.jobs).await?;
+    state
+        .jobs
+        .enqueue_unique(services::TRIAGE, serde_json::json!({}))
+        .await?;
+    Ok(())
 }
 
 /// Runs a keychain call on a blocking thread. Keychain access can wait on
@@ -136,7 +147,7 @@ pub async fn recent_jobs(state: State<'_, AppState>, limit: u32) -> CmdResult<Ve
 pub async fn enqueue_ping(state: State<'_, AppState>) -> CmdResult<String> {
     Ok(state
         .jobs
-        .enqueue("system.ping", serde_json::json!({}))
+        .enqueue(services::PING, serde_json::json!({}))
         .await?)
 }
 
@@ -144,4 +155,235 @@ pub async fn enqueue_ping(state: State<'_, AppState>) -> CmdResult<String> {
 #[specta::specta]
 pub async fn recent_audit(state: State<'_, AppState>, limit: u32) -> CmdResult<Vec<AuditEntry>> {
     Ok(state.db.recent_audit(limit.min(200)).await?)
+}
+
+// ---- mail accounts ----
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountStatus {
+    pub account: MailAccount,
+    pub has_password: bool,
+    #[specta(type = Option<f64>)]
+    pub last_sync_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_accounts(state: State<'_, AppState>) -> CmdResult<Vec<AccountStatus>> {
+    let mut out = Vec::new();
+    for account in state.db.accounts().await? {
+        let name = account.secret_name();
+        let has_password = with_vault(&state, move |v| v.exists(&name))
+            .await
+            .unwrap_or(false);
+        let (last_sync_at, last_error) = match state.db.sync_status(&account.id).await? {
+            Some((at, err)) => (Some(at), err),
+            None => (None, None),
+        };
+        out.push(AccountStatus {
+            account,
+            has_password,
+            last_sync_at,
+            last_error,
+        });
+    }
+    Ok(out)
+}
+
+/// Saves an account. A new password goes to the keychain. If the address
+/// changed, the saved password moves to the new keychain name.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_account(
+    state: State<'_, AppState>,
+    account: MailAccount,
+    password: Option<String>,
+) -> CmdResult<MailAccount> {
+    let before = if account.id.is_empty() {
+        None
+    } else {
+        Some(state.db.account(&account.id).await?)
+    };
+    let saved = state.db.save_account(&account).await?;
+    let new_name = saved.secret_name();
+
+    if let Some(pw) = password.filter(|p| !p.is_empty()) {
+        let name = new_name.clone();
+        with_vault(&state, move |v| v.set(&name, &SecretString::from(pw))).await?;
+        audit_secret_change(&state, "secret.set", &new_name).await?;
+    }
+    if let Some(old_name) = before.map(|b| b.secret_name()).filter(|n| *n != new_name) {
+        let (from, to) = (old_name.clone(), new_name.clone());
+        let moved = with_vault(&state, move |v| {
+            if let Some(s) = v.get(&from)? {
+                if !v.exists(&to)? {
+                    v.set(&to, &s)?;
+                }
+                v.delete(&from)?;
+                return Ok(true);
+            }
+            Ok(false)
+        })
+        .await?;
+        if moved {
+            audit_secret_change(&state, "secret.move", &new_name).await?;
+        }
+    }
+
+    state.watchers.start(&state.ctx, saved.clone());
+    state
+        .jobs
+        .enqueue_unique(services::SYNC, serde_json::json!({ "accountId": saved.id }))
+        .await?;
+    Ok(saved)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_account(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    let account = state.db.account(&id).await?;
+    state.watchers.stop(&id);
+    state.db.delete_account(&id).await?;
+    let name = account.secret_name();
+    let key = name.clone();
+    with_vault(&state, move |v| v.delete(&key)).await?;
+    audit_secret_change(&state, "secret.delete", &name).await?;
+    services::emit(&state.ctx.app, "mail");
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTest {
+    /// Error text, or none when IMAP works.
+    pub imap_error: Option<String>,
+    pub smtp_error: Option<String>,
+    /// Messages in the inbox, when IMAP worked.
+    pub inbox_count: Option<u32>,
+}
+
+/// Tries IMAP and SMTP logins. Uses the typed password, or the saved one.
+#[tauri::command]
+#[specta::specta]
+pub async fn test_account(
+    state: State<'_, AppState>,
+    account: MailAccount,
+    password: Option<String>,
+) -> CmdResult<ConnectionTest> {
+    let account = account.normalized()?;
+    let password = match password.filter(|p| !p.is_empty()) {
+        Some(p) => SecretString::from(p),
+        None => ps_mail::load_password(state.vault.clone(), &account).await?,
+    };
+    let (imap, smtp) = tokio::join!(
+        ps_mail::imap::check(&account, &password),
+        ps_mail::smtp::check(&account, &password)
+    );
+    Ok(ConnectionTest {
+        inbox_count: imap.as_ref().ok().copied(),
+        imap_error: imap.err().map(|e| e.to_string()),
+        smtp_error: smtp.err().map(|e| e.to_string()),
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_now(state: State<'_, AppState>) -> CmdResult<u32> {
+    Ok(services::sync_all(&state.db, &state.jobs).await? as u32)
+}
+
+// ---- messages ----
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_messages(
+    state: State<'_, AppState>,
+    query: MessageQuery,
+) -> CmdResult<Vec<MessageSummary>> {
+    Ok(state.db.messages(&query).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_message(state: State<'_, AppState>, id: String) -> CmdResult<MessageDetail> {
+    Ok(state.db.message(&id).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mail_counts(state: State<'_, AppState>) -> CmdResult<MailCounts> {
+    Ok(state.db.mail_counts().await?)
+}
+
+/// Marks a message done in the app. Nothing changes on the mail server.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_handled(state: State<'_, AppState>, id: String, handled: bool) -> CmdResult<()> {
+    state.db.set_handled(&id, handled).await?;
+    services::emit(&state.ctx.app, "mail");
+    Ok(())
+}
+
+fn no_ai() -> CmdError {
+    CmdError {
+        kind: "noAi".into(),
+        message: "Pick an AI provider in Settings first.".into(),
+    }
+}
+
+/// Sorts one message again, right now.
+#[tauri::command]
+#[specta::specta]
+pub async fn retriage(state: State<'_, AppState>, id: String) -> CmdResult<Triage> {
+    let p = services::provider(&state.db, &state.vault)
+        .await?
+        .ok_or_else(no_ai)?;
+    let business = state.db.settings().await?.business_name;
+    let t = ps_agent::triage::triage_message(&state.db, p.as_ref(), &id, &business).await?;
+    services::emit(&state.ctx.app, "mail");
+    Ok(t)
+}
+
+// ---- digest and AI ----
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_digest(state: State<'_, AppState>) -> CmdResult<Option<Digest>> {
+    Ok(state.db.latest_digest().await?)
+}
+
+/// Builds a fresh digest now and returns it.
+#[tauri::command]
+#[specta::specta]
+pub async fn rebuild_digest(state: State<'_, AppState>) -> CmdResult<Digest> {
+    let p = services::provider(&state.db, &state.vault)
+        .await
+        .ok()
+        .flatten();
+    let d = ps_agent::digest::build_digest(&state.db, p.as_deref(), ps_store::now_ms()).await?;
+    services::emit(&state.ctx.app, "digest");
+    Ok(d)
+}
+
+/// Sends a tiny prompt to check the AI settings and key. Returns the reply.
+#[tauri::command]
+#[specta::specta]
+pub async fn test_ai(state: State<'_, AppState>) -> CmdResult<String> {
+    let p = services::provider(&state.db, &state.vault)
+        .await?
+        .ok_or_else(no_ai)?;
+    let req = ps_llm::ChatRequest {
+        max_tokens: 10,
+        ..ps_llm::ChatRequest::new(vec![ps_llm::Message::user(
+            "Reply with the single word OK.",
+        )])
+    };
+    let reply = p.chat(&req).await?;
+    Ok(format!(
+        "{} replied: {}",
+        p.model(),
+        reply.trim().chars().take(60).collect::<String>()
+    ))
 }

@@ -12,10 +12,15 @@ Plan and system design: https://claude.ai/artifact/Acv2HoeD6CoYZsqfvK5NdT
 
 ## Status
 
-Phase 0 (foundations) is in place: the workspace, database with migrations,
-settings with the GST switch, a durable background job queue, OS keychain
-storage for secrets, logging, the app shell and CI. Mail and AI arrive in
-phase 1.
+Phases 0 and 1 are in place. The app connects to one IMAP and SMTP account on
+your own mail server, syncs the last 30 days of inbox mail, and keeps an IMAP
+IDLE connection open so new mail shows up within seconds. An AI provider of
+your choice (OpenAI, your own OpenAI compatible server, or Ollama) sorts each
+message by type and urgency, writes a one line summary, and builds a morning
+digest of what needs a reply. Mail HTML is sanitized and shown in a sandboxed
+frame with remote content blocked. Nothing is ever sent by the app yet.
+
+Next is phase 2: customers, products, stock, price rules and spreadsheet import.
 
 ## Layout
 
@@ -24,7 +29,10 @@ phase 1.
 | `crates/core` | Shared types: settings, app folder layout, errors. No I/O. |
 | `crates/store` | SQLite access, migrations, settings storage, audit log, job queue and worker |
 | `crates/vault` | Passwords and API keys in the OS keychain |
-| `app/src-tauri` | Tauri shell. Opens the database, starts the worker, exposes commands |
+| `crates/mail` | IMAP sync and IDLE, SMTP login check, MIME parsing, HTML sanitizing |
+| `crates/llm` | One chat interface over OpenAI, OpenAI compatible servers and Ollama |
+| `crates/agent` | Mail triage and the daily digest |
+| `app/src-tauri` | Tauri shell. Opens the database, starts the workers and inbox watchers, exposes commands |
 | `app/src` | React UI. `bindings.ts` is generated from the Rust commands |
 
 ## Setup

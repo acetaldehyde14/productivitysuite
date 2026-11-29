@@ -1,17 +1,20 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/store", "crates/vault", "app/src-tauri"]
+members = ["crates/core", "crates/store", "crates/vault", "crates/mail", "crates/llm", "crates/agent", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "BSL-1.0"
-rust-version = "1.80"
+rust-version = "1.85"
 
 [workspace.dependencies]
 ps-core = { path = "crates/core" }
 ps-store = { path = "crates/store" }
 ps-vault = { path = "crates/vault" }
+ps-mail = { path = "crates/mail" }
+ps-llm = { path = "crates/llm" }
+ps-agent = { path = "crates/agent" }
 
 anyhow = "1"
 thiserror = "2"

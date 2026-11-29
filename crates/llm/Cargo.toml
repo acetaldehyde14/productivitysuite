@@ -1,0 +1,19 @@
+[package]
+name = "ps-llm"
+description = "One chat interface over OpenAI, OpenAI compatible servers and Ollama"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ps-core.workspace = true
+ps-vault.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+async-trait = "0.1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "http2"] }
+
+[dev-dependencies]
+tokio.workspace = true
+wiremock = "0.6"

@@ -4,11 +4,12 @@
 
 mod commands;
 mod logging;
+mod services;
 
 use std::sync::Arc;
 
 use ps_core::AppPaths;
-use ps_store::{Db, JobQueue, Worker};
+use ps_store::{Db, JobQueue};
 use ps_vault::{KeyringVault, Vault};
 use tauri::Manager;
 use tokio::sync::watch;
@@ -19,6 +20,8 @@ pub struct AppState {
     pub db: Db,
     pub jobs: JobQueue,
     pub vault: Arc<dyn Vault>,
+    pub ctx: services::Ctx,
+    pub watchers: Arc<services::Watchers>,
     shutdown: watch::Sender<bool>,
     _log_guard: tracing_appender::non_blocking::WorkerGuard,
 }
@@ -35,6 +38,19 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         commands::recent_jobs,
         commands::enqueue_ping,
         commands::recent_audit,
+        commands::list_accounts,
+        commands::save_account,
+        commands::delete_account,
+        commands::test_account,
+        commands::sync_now,
+        commands::list_messages,
+        commands::get_message,
+        commands::mail_counts,
+        commands::set_handled,
+        commands::retriage,
+        commands::get_digest,
+        commands::rebuild_digest,
+        commands::test_ai,
     ])
 }
 
@@ -73,21 +89,35 @@ pub fn run() {
             let jobs = JobQueue::new(db.clone());
             let (shutdown, shutdown_rx) = watch::channel(false);
 
-            let worker = Worker::new(jobs.clone()).on("system.ping", |job| async move {
-                tracing::info!(id = %job.id, "ping job ran");
-                Ok(())
-            });
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = worker.run(shutdown_rx).await {
-                    tracing::error!(error = %e, "job worker stopped");
-                }
-            });
+            let vault: Arc<dyn Vault> = Arc::new(KeyringVault::new());
+            let ctx = services::Ctx {
+                app: app.handle().clone(),
+                db: db.clone(),
+                jobs: jobs.clone(),
+                vault: vault.clone(),
+                mail_dir: paths.mail_store(),
+            };
+            for (name, worker) in [
+                ("mail", services::mail_worker(&ctx)),
+                ("ai", services::ai_worker(&ctx)),
+            ] {
+                let rx = shutdown_rx.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = worker.run(rx).await {
+                        tracing::error!(error = %e, worker = name, "job worker stopped");
+                    }
+                });
+            }
+            let watchers = Arc::new(services::Watchers::default());
+            services::start_background(ctx.clone(), watchers.clone(), shutdown_rx);
 
             app.manage(AppState {
                 paths,
                 db,
                 jobs,
-                vault: Arc::new(KeyringVault::new()),
+                vault,
+                ctx,
+                watchers,
                 shutdown,
                 _log_guard: log_guard,
             });

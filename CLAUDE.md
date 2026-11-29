@@ -44,17 +44,17 @@ Full plan and system design: https://claude.ai/artifact/Acv2HoeD6CoYZsqfvK5NdT
 | `crates/core` | `ps-core` | Shared types: `Settings`, `GstSettings`, `AppPaths`, `Error`. No I/O. |
 | `crates/store` | `ps-store` | SQLite (`sqlx`), migrations, settings, audit log, durable job queue and `Worker` |
 | `crates/vault` | `ps-vault` | `Vault` trait, `KeyringVault` (OS keychain), `MemoryVault` for tests |
-| `app/src-tauri` | `ps-app` | Tauri 2 shell. Opens the DB, starts the worker, exposes commands |
-| `app/src` | | React 19, TypeScript, Tailwind 4, TanStack Query |
+| `crates/mail` | `ps-mail` | IMAP connect (TLS or STARTTLS), inbox sync, IDLE watcher, SMTP login check, MIME parsing, HTML sanitizer, raw `.eml` store |
+| `crates/llm` | `ps-llm` | `Provider` trait, `OpenAiCompatible` (OpenAI and self hosted), `Ollama`, `from_settings`, `extract_json` |
+| `crates/agent` | `ps-agent` | Triage of new mail and the daily digest. Prompts treat mail as JSON data |
+| `app/src-tauri` | `ps-app` | Tauri 2 shell. `services.rs` wires job handlers, two workers, IDLE watchers and timers |
+| `app/src` | | React 19, TypeScript, Tailwind 4, TanStack Query, lucide icons |
 
 Keep logic in the `ps-*` crates. The Tauri crate only wires things up and
 maps errors, so the core can later run headless.
 
-Planned crates from the design: `mail` (IMAP, POP3, SMTP), `llm` (one
-provider trait over cloud APIs, OpenAI compatible URLs, Ollama, local
-models), `agent` (triage, extraction, drafting, tool loop), `index`
-(file ingestion and hybrid search), `docs` (Typst PDFs). Name them
-`ps-mail`, `ps-llm` and so on.
+Planned crates from the design: `index` (file ingestion and hybrid
+search) and `docs` (Typst PDFs). Name them `ps-index` and `ps-docs`.
 
 ## Commands
 
@@ -68,6 +68,15 @@ cargo test --workspace
 ```
 
 Run the app: `cd app && pnpm tauri dev`.
+
+Live mail server test (skipped by default, appends to the inbox, so use a
+throwaway mailbox):
+
+```sh
+PS_LIVE_HOST=mail.example.com PS_LIVE_USER=me@example.com PS_LIVE_PASS=... \
+PS_LIVE_IMAPS=993 PS_LIVE_IMAP_STARTTLS=143 PS_LIVE_SMTPS=465 PS_LIVE_SMTP_STARTTLS=587 \
+  cargo test -p ps-mail --test live_server -- --ignored --nocapture
+```
 
 Linux needs `libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev`.
 
@@ -86,8 +95,21 @@ CI runs all of the above on Linux, Windows and macOS.
   Never edit a migration that has merged. Times are Unix milliseconds in UTC.
 - **Ids.** UUID v7 strings.
 - **Background work.** Enqueue a job with a `kind` like `mail.sync` and
-  register a handler with `Worker::on`. Handlers return `Err(String)` to
-  retry with backoff. An interrupted run counts as an attempt.
+  register a handler with `Worker::on` in `services.rs`. Handlers return
+  `Err(String)` to retry with backoff. An interrupted run counts as an
+  attempt. There are two exclusive workers: the mail worker (`mail.sync`,
+  `system.ping`) and the AI worker (`ai.triage_pending`, `digest.build`), so
+  a slow model never delays sync. A new kind must be registered on one of
+  them or it stays queued. Use `enqueue_unique` for work a second copy
+  would only repeat.
+- **UI refresh.** After a change the UI should see, call
+  `services::emit(&app, "mail" | "digest")`. `main.tsx` maps that to query
+  invalidations.
+- **Mail is read only on the server.** Sync uses EXAMINE and `BODY.PEEK[]`.
+  "Done" is an app flag (`handled_at`), not a server change.
+- **TLS.** All TLS goes through rustls with the aws-lc-rs provider and the OS
+  certificate verifier. Do not add a second crypto provider (ring), or
+  rustls cannot pick a default at runtime.
 - **Tests.** Use `Db::open_in_memory()` and `MemoryVault`. Every store
   function gets a test.
 - **Errors.** Library crates return `ps_core::Error`. The UI gets
@@ -99,8 +121,8 @@ CI runs all of the above on Linux, Windows and macOS.
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 0 | Foundations: workspace, SQLite, settings, job queue, keychain, shell, CI | Done |
-| 1 | One IMAP and SMTP account, sync with IDLE, safe HTML reader, LLM layer (OpenAI compatible and Ollama), triage, daily digest | Next |
-| 2 | Customers, products, stock, price rules, AI mapped spreadsheet import, folder indexing, hybrid search | |
+| 1 | One IMAP and SMTP account, sync with IDLE, safe HTML reader, LLM layer (OpenAI compatible and Ollama), triage, daily digest | Done |
+| 2 | Customers, products, stock, price rules, AI mapped spreadsheet import, folder indexing, hybrid search | Next |
 | 3 | Quote drafts: extraction, product matching, tool loop, review queue, approve and send, quote PDF | |
 | 4 | Invoices: drafts, numbering, GST, PDF, learn from approved replies | |
 | 5 | More providers: OAuth, POP3, several accounts, native Anthropic and Gemini, built in local models, OCR | |

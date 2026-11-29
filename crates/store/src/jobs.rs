@@ -108,6 +108,16 @@ impl JobQueue {
 
     /// Adds a job that can run right away.
     pub async fn enqueue(&self, kind: &str, payload: serde_json::Value) -> Result<String> {
+        self.enqueue_at(kind, payload, now_ms()).await
+    }
+
+    /// Adds a job that waits until `run_after` (Unix milliseconds).
+    pub async fn enqueue_at(
+        &self,
+        kind: &str,
+        payload: serde_json::Value,
+        run_after: i64,
+    ) -> Result<String> {
         let id = Uuid::now_v7().to_string();
         let now = now_ms();
         sqlx::query(
@@ -117,33 +127,126 @@ impl JobQueue {
         .bind(&id)
         .bind(kind)
         .bind(payload.to_string())
-        .bind(now)
+        .bind(run_after)
         .bind(now)
         .bind(now)
         .execute(self.db.pool())
         .await
         .map_err(db_err)?;
-        self.wake.notify_one();
+        self.wake_workers();
         Ok(id)
+    }
+
+    /// Adds a job unless one with the same kind and payload is already
+    /// queued. Returns `None` when it skipped. Use it for work that a second
+    /// copy would only repeat, such as syncing the same mailbox.
+    pub async fn enqueue_unique(
+        &self,
+        kind: &str,
+        payload: serde_json::Value,
+    ) -> Result<Option<String>> {
+        let id = Uuid::now_v7().to_string();
+        let now = now_ms();
+        let body = payload.to_string();
+        let res = sqlx::query(
+            "INSERT INTO jobs (id, kind, payload, status, run_after, created_at, updated_at)
+             SELECT ?, ?, ?, 'queued', ?, ?, ?
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM jobs WHERE kind = ? AND payload = ? AND status = 'queued'
+             )",
+        )
+        .bind(&id)
+        .bind(kind)
+        .bind(&body)
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .bind(kind)
+        .bind(&body)
+        .execute(self.db.pool())
+        .await
+        .map_err(db_err)?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.wake_workers();
+        Ok(Some(id))
+    }
+
+    /// True if a job of this kind is waiting to run.
+    pub async fn has_queued(&self, kind: &str) -> Result<bool> {
+        let (n,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM jobs WHERE kind = ? AND status = 'queued'")
+                .bind(kind)
+                .fetch_one(self.db.pool())
+                .await
+                .map_err(db_err)?;
+        Ok(n > 0)
+    }
+
+    /// Deletes finished jobs older than `before_ms`, so the table stays small.
+    pub async fn prune_finished(&self, before_ms: i64) -> Result<u64> {
+        let res =
+            sqlx::query("DELETE FROM jobs WHERE status IN ('done', 'failed') AND updated_at < ?")
+                .bind(before_ms)
+                .execute(self.db.pool())
+                .await
+                .map_err(db_err)?;
+        Ok(res.rows_affected())
     }
 
     /// Takes the oldest ready job and marks it running.
     pub async fn claim_next(&self) -> Result<Option<Job>> {
+        self.claim_next_of(None).await
+    }
+
+    /// Like [`JobQueue::claim_next`], limited to the given kinds when set.
+    pub async fn claim_next_of(&self, kinds: Option<&[String]>) -> Result<Option<Job>> {
         let now = now_ms();
-        let row: Option<JobRow> = sqlx::query_as(
-            "UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = ?
-             WHERE id = (
-                 SELECT id FROM jobs WHERE status = 'queued' AND run_after <= ?
-                 ORDER BY run_after, id LIMIT 1
-             )
+        let mut b: sqlx::QueryBuilder<sqlx::Sqlite> = sqlx::QueryBuilder::new(
+            "UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = ",
+        );
+        b.push_bind(now);
+        b.push(" WHERE id = (SELECT id FROM jobs WHERE status = 'queued' AND run_after <= ");
+        b.push_bind(now);
+        if let Some(kinds) = kinds {
+            if kinds.is_empty() {
+                return Ok(None);
+            }
+            b.push(" AND kind IN (");
+            let mut sep = b.separated(", ");
+            for k in kinds {
+                sep.push_bind(k.clone());
+            }
+            b.push(")");
+        }
+        b.push(
+            " ORDER BY run_after, id LIMIT 1)
              RETURNING id, kind, payload, status, attempts, max_attempts, run_after, last_error, created_at",
-        )
-        .bind(now)
-        .bind(now)
-        .fetch_optional(self.db.pool())
-        .await
-        .map_err(db_err)?;
+        );
+        let row: Option<JobRow> = b
+            .build_query_as()
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(db_err)?;
         row.map(Job::try_from).transpose()
+    }
+
+    /// Removes queued jobs of one kind that have not started. Returns how many.
+    pub async fn cancel_queued(&self, kind: &str) -> Result<u64> {
+        let res = sqlx::query("DELETE FROM jobs WHERE kind = ? AND status = 'queued'")
+            .bind(kind)
+            .execute(self.db.pool())
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected())
+    }
+
+    /// Wakes every worker that is waiting, and leaves a wake for one that is
+    /// busy, so it checks again as soon as it is free.
+    fn wake_workers(&self) {
+        self.wake.notify_waiters();
+        self.wake.notify_one();
     }
 
     pub async fn complete(&self, id: &str) -> Result<()> {
@@ -225,6 +328,7 @@ pub struct Worker {
     queue: JobQueue,
     handlers: HashMap<String, JobHandler>,
     idle_poll: Duration,
+    exclusive: bool,
 }
 
 impl Worker {
@@ -233,7 +337,16 @@ impl Worker {
             queue,
             handlers: HashMap::new(),
             idle_poll: Duration::from_secs(5),
+            exclusive: false,
         }
+    }
+
+    /// Only claims jobs whose kind has a handler here. Lets two workers
+    /// share one queue, so slow AI jobs never hold up mail sync. Jobs of a
+    /// kind no exclusive worker handles stay queued.
+    pub fn exclusive(mut self) -> Self {
+        self.exclusive = true;
+        self
     }
 
     /// Registers the handler for one job kind.
@@ -259,7 +372,10 @@ impl Worker {
     async fn drain_until(&self, stop: impl Fn() -> bool) -> Result<usize> {
         let mut n = 0;
         while !stop() {
-            let Some(job) = self.queue.claim_next().await? else {
+            let kinds: Option<Vec<String>> = self
+                .exclusive
+                .then(|| self.handlers.keys().cloned().collect());
+            let Some(job) = self.queue.claim_next_of(kinds.as_deref()).await? else {
                 break;
             };
             self.run_one(job).await?;
@@ -391,6 +507,88 @@ mod tests {
 
     async fn queue() -> JobQueue {
         JobQueue::new(Db::open_in_memory().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn delayed_job_waits_until_due() {
+        let q = queue().await;
+        q.enqueue_at("later", serde_json::json!({}), now_ms() + 60_000)
+            .await
+            .unwrap();
+        assert!(q.claim_next().await.unwrap().is_none());
+        assert!(q.has_queued("later").await.unwrap());
+        q.enqueue_at("now", serde_json::json!({}), now_ms() - 1)
+            .await
+            .unwrap();
+        assert_eq!(q.claim_next().await.unwrap().unwrap().kind, "now");
+    }
+
+    #[tokio::test]
+    async fn unique_enqueue_skips_while_queued() {
+        let q = queue().await;
+        let p = serde_json::json!({ "accountId": "a" });
+        assert!(q
+            .enqueue_unique("mail.sync", p.clone())
+            .await
+            .unwrap()
+            .is_some());
+        assert!(q
+            .enqueue_unique("mail.sync", p.clone())
+            .await
+            .unwrap()
+            .is_none());
+        // A different payload is a different job.
+        assert!(q
+            .enqueue_unique("mail.sync", serde_json::json!({ "accountId": "b" }))
+            .await
+            .unwrap()
+            .is_some());
+        // Once the first one is running, a new one may queue behind it.
+        q.claim_next().await.unwrap().unwrap();
+        assert!(q.enqueue_unique("mail.sync", p).await.unwrap().is_some());
+        assert!(!q.has_queued("other").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn exclusive_workers_split_the_queue() {
+        let q = queue().await;
+        q.enqueue("ai.slow", serde_json::json!({})).await.unwrap();
+        q.enqueue("mail.sync", serde_json::json!({})).await.unwrap();
+        let mail = Worker::new(q.clone())
+            .on("mail.sync", |_| async { Ok(()) })
+            .exclusive();
+        assert_eq!(mail.drain().await.unwrap(), 1);
+        let left = q.recent(10).await.unwrap();
+        let slow = left.iter().find(|j| j.kind == "ai.slow").unwrap();
+        assert_eq!(slow.status, JobStatus::Queued);
+
+        // A worker with no handlers claims nothing when exclusive.
+        assert_eq!(Worker::new(q.clone()).exclusive().drain().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn cancel_queued_leaves_running_jobs() {
+        let q = queue().await;
+        q.enqueue("digest.build", serde_json::json!({}))
+            .await
+            .unwrap();
+        q.claim_next().await.unwrap().unwrap();
+        q.enqueue_at("digest.build", serde_json::json!({}), now_ms() + 1000)
+            .await
+            .unwrap();
+        assert_eq!(q.cancel_queued("digest.build").await.unwrap(), 1);
+        assert_eq!(q.recent(10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn prune_keeps_open_jobs() {
+        let q = queue().await;
+        let done = q.enqueue("a", serde_json::json!({})).await.unwrap();
+        q.claim_next().await.unwrap().unwrap();
+        q.complete(&done).await.unwrap();
+        q.enqueue("b", serde_json::json!({})).await.unwrap();
+        assert_eq!(q.prune_finished(now_ms() + 1).await.unwrap(), 1);
+        assert_eq!(q.recent(10).await.unwrap().len(), 1);
     }
 
     #[test]

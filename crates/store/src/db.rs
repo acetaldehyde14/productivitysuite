@@ -82,6 +82,6 @@ mod tests {
             .fetch_one(db.pool())
             .await
             .unwrap();
-        assert_eq!(n, 2);
+        assert_eq!(n, 3);
     }
 }

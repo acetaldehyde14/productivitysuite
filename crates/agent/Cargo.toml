@@ -1,0 +1,19 @@
+[package]
+name = "ps-agent"
+description = "AI triage of incoming mail and the daily digest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ps-core.workspace = true
+ps-store.workspace = true
+ps-llm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio.workspace = true

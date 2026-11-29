@@ -7,14 +7,19 @@
 mod audit;
 mod db;
 mod jobs;
+mod mail;
 mod settings;
 
 pub use audit::{Actor, AuditEntry};
 pub use db::Db;
 pub use jobs::{Job, JobHandler, JobQueue, JobStatus, Worker};
+pub use mail::{
+    Digest, DigestItem, Flags, FolderState, MailCounts, MailView, MessageDetail, MessageQuery,
+    MessageSummary, NewMessage, Triage,
+};
 
 /// Current time as Unix milliseconds. All stored times use this unit.
-pub(crate) fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 

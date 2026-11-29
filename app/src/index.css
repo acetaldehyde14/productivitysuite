@@ -1,10 +1,104 @@
 @import "tailwindcss";
 
+/* Calm, neutral surfaces with one accent. Light and dark follow the OS. */
 :root {
-  color-scheme: light dark;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --c-canvas: #f6f6f3;
+  --c-panel: #ffffff;
+  --c-sunken: #f0efeb;
+  --c-line: #e5e3de;
+  --c-line-soft: #eeede9;
+  --c-ink: #1d1c1a;
+  --c-ink-2: #55524c;
+  --c-muted: #8b877f;
+  --c-hover: #ebe9e4;
+  --c-accent: #5753c9;
+  --c-accent-ink: #ffffff;
+  --c-accent-soft: #ecebfb;
+  --c-danger: #b42318;
+  --c-ok: #1f7a4d;
+  --c-warn: #b45309;
+  --shadow-pop: 0 12px 40px rgb(20 18 12 / 0.16), 0 2px 6px rgb(20 18 12 / 0.08);
+  color-scheme: light;
 }
 
-body {
-  @apply bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100;
+@media (prefers-color-scheme: dark) {
+  :root {
+    --c-canvas: #0f0f11;
+    --c-panel: #161618;
+    --c-sunken: #121214;
+    --c-line: #2a2a2e;
+    --c-line-soft: #212124;
+    --c-ink: #ececee;
+    --c-ink-2: #b0b0b8;
+    --c-muted: #74747c;
+    --c-hover: #222226;
+    --c-accent: #8d89f5;
+    --c-accent-ink: #0f0f11;
+    --c-accent-soft: #23223d;
+    --c-danger: #f87171;
+    --c-ok: #4ade80;
+    --c-warn: #fbbf24;
+    --shadow-pop: 0 16px 48px rgb(0 0 0 / 0.5), 0 2px 8px rgb(0 0 0 / 0.4);
+    color-scheme: dark;
+  }
+}
+
+@theme inline {
+  --color-canvas: var(--c-canvas);
+  --color-panel: var(--c-panel);
+  --color-sunken: var(--c-sunken);
+  --color-line: var(--c-line);
+  --color-line-soft: var(--c-line-soft);
+  --color-ink: var(--c-ink);
+  --color-ink-2: var(--c-ink-2);
+  --color-muted: var(--c-muted);
+  --color-hover: var(--c-hover);
+  --color-accent: var(--c-accent);
+  --color-accent-ink: var(--c-accent-ink);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-danger: var(--c-danger);
+  --color-ok: var(--c-ok);
+  --color-warn: var(--c-warn);
+  --shadow-pop: var(--shadow-pop);
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-canvas text-ink font-sans antialiased;
+    font-size: 13px;
+    font-feature-settings: "cv11", "ss01";
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* Text people read or copy stays selectable. */
+  input,
+  textarea,
+  .selectable {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--c-accent);
+    outline-offset: 1px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--c-line);
+    border-radius: 999px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
 }

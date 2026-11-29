@@ -1,12 +1,16 @@
-import { PageHeader } from "../components/ui";
+import type { ReactNode } from "react";
+import { Clock } from "lucide-react";
+import { Empty, TopBar } from "../components/ui";
 
-export function Placeholder({ title, phase, text }: { title: string; phase: number; text: string }) {
+export function Placeholder({ title, phase, children }: { title: string; phase: number; children: ReactNode }) {
   return (
-    <div>
-      <PageHeader title={title}>{text}</PageHeader>
-      <div className="max-w-2xl rounded-lg border border-dashed border-zinc-300 p-8 text-center text-sm text-zinc-500 dark:border-zinc-700">
-        Coming in phase {phase}.
+    <>
+      <TopBar title={title} />
+      <div className="flex flex-1 items-center justify-center">
+        <Empty icon={<Clock size={22} />} title={`Coming in phase ${phase}`}>
+          {children}
+        </Empty>
       </div>
-    </div>
+    </>
   );
 }

@@ -16,6 +16,10 @@ tauri-build = { version = "2", features = [] }
 ps-core.workspace = true
 ps-store.workspace = true
 ps-vault.workspace = true
+ps-mail.workspace = true
+ps-llm.workspace = true
+ps-agent.workspace = true
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

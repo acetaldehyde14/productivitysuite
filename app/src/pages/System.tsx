@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, unwrap } from "../api";
-import { Button, Notice, PageHeader, Section } from "../components/ui";
+import { Button, Notice, Section, TopBar } from "../components/ui";
 
 const when = (ms: number) => new Date(ms).toLocaleString();
 
@@ -15,17 +15,18 @@ export function SystemPage() {
   });
 
   return (
-    <div>
-      <PageHeader title="System">Where data lives, background jobs and the audit log.</PageHeader>
+    <>
+    <TopBar title="System" sub="Where data lives, background jobs and the audit log" />
+    <div className="flex-1 overflow-y-auto px-8 py-6">
 
       <Section title="App">
-        <dl className="grid grid-cols-[8rem_1fr] gap-y-1 text-sm">
-          <dt className="text-zinc-500">Version</dt>
+        <dl className="grid grid-cols-[8rem_1fr] gap-y-1">
+          <dt className="text-muted">Version</dt>
           <dd>{info.data?.version}</dd>
-          <dt className="text-zinc-500">Data folder</dt>
-          <dd className="break-all font-mono text-xs">{info.data?.dataDir}</dd>
-          <dt className="text-zinc-500">Database</dt>
-          <dd className="break-all font-mono text-xs">{info.data?.database}</dd>
+          <dt className="text-muted">Data folder</dt>
+          <dd className="selectable break-all font-mono text-xs">{info.data?.dataDir}</dd>
+          <dt className="text-muted">Database</dt>
+          <dd className="selectable break-all font-mono text-xs">{info.data?.database}</dd>
         </dl>
       </Section>
 
@@ -53,19 +54,20 @@ export function SystemPage() {
         />
       </Section>
     </div>
+    </>
   );
 }
 
 function Table({ head, rows, empty }: { head: string[]; rows: string[][]; empty: string }) {
-  if (rows.length === 0) return empty ? <p className="text-sm text-zinc-500">{empty}</p> : null;
+  if (rows.length === 0) return empty ? <p className="text-muted">{empty}</p> : null;
   return (
-    <table className="w-full text-left text-sm">
-      <thead className="text-xs text-zinc-500">
+    <table className="w-full text-left">
+      <thead className="text-xs text-muted">
         <tr>{head.map((h) => <th key={h} className="pb-2 font-medium">{h}</th>)}</tr>
       </thead>
       <tbody>
         {rows.map((r, i) => (
-          <tr key={i} className="border-t border-zinc-100 dark:border-zinc-800">
+          <tr key={i} className="border-t border-line-soft">
             {r.map((c, j) => <td key={j} className="py-1.5 pr-3">{c}</td>)}
           </tr>
         ))}

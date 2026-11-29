@@ -1,0 +1,132 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CheckCheck, CornerDownLeft, Inbox, Mail, RefreshCw, Reply, Search, Settings, Sparkles, Sun, Terminal } from "lucide-react";
+import { api, unwrap } from "../api";
+import { senderName, shortDate } from "../lib/format";
+import { useNav, type Page } from "../lib/nav";
+import { cx, Kbd } from "./ui";
+
+type Item = { id: string; group: string; label: string; hint?: string; icon: ReactNode; run: () => void };
+
+/** Search mail, jump to a page or run an action, from the keyboard. */
+export function CommandPalette({ onClose }: { onClose: () => void }) {
+  const nav = useNav();
+  const qc = useQueryClient();
+  const [q, setQ] = useState("");
+  const [active, setActive] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => input.current?.focus(), []);
+
+  const search = q.trim();
+  const results = useQuery({
+    queryKey: ["palette", search],
+    queryFn: () => unwrap(api.listMessages({ view: "inbox", category: null, search, limit: 6, offset: 0 })),
+    enabled: search.length >= 2,
+  });
+
+  const sync = useMutation({ mutationFn: () => unwrap(api.syncNow()) });
+  const digest = useMutation({
+    mutationFn: () => unwrap(api.rebuildDigest()),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["digest"] }),
+  });
+
+  const items = useMemo(() => {
+    const go = (page: Page) => () => nav.go(page);
+    const all: Item[] = [
+      { id: "today", group: "Go to", label: "Today", icon: <Sun size={15} />, run: go("today") },
+      { id: "inbox", group: "Go to", label: "Inbox", icon: <Inbox size={15} />, run: go("inbox") },
+      { id: "reply", group: "Go to", label: "Needs reply", icon: <Reply size={15} />, run: go("needsReply") },
+      { id: "done", group: "Go to", label: "Done", icon: <CheckCheck size={15} />, run: go("done") },
+      { id: "settings", group: "Go to", label: "Settings", icon: <Settings size={15} />, run: go("settings") },
+      { id: "system", group: "Go to", label: "System", icon: <Terminal size={15} />, run: go("system") },
+      { id: "sync", group: "Actions", label: "Check for new mail", icon: <RefreshCw size={15} />, run: () => sync.mutate() },
+      { id: "digest", group: "Actions", label: "Rebuild today's digest", icon: <Sparkles size={15} />, run: () => digest.mutate() },
+    ];
+    const needle = search.toLowerCase();
+    const filtered = needle ? all.filter((i) => i.label.toLowerCase().includes(needle)) : all;
+    const mail: Item[] = (results.data ?? []).map((m) => ({
+      id: `m:${m.id}`,
+      group: "Mail",
+      label: m.subject,
+      hint: `${senderName(m.from)} · ${shortDate(m.date)}`,
+      icon: <Mail size={15} />,
+      run: () => nav.go(m.handled ? "done" : "inbox", m.id),
+    }));
+    return [...mail, ...filtered];
+  }, [search, results.data, nav, sync, digest]);
+
+  useEffect(() => setActive(0), [search, items.length]);
+
+  const choose = (i: Item | undefined) => {
+    if (!i) return;
+    i.run();
+    onClose();
+  };
+
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") onClose();
+    else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActive((a) => Math.min(items.length - 1, a + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive((a) => Math.max(0, a - 1));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      choose(items[active]);
+    }
+  };
+
+  let lastGroup = "";
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/20 pt-[14vh] dark:bg-black/50" onMouseDown={onClose}>
+      <div
+        role="dialog"
+        aria-label="Command palette"
+        className="w-[560px] max-w-[92vw] overflow-hidden rounded-xl border border-line bg-panel shadow-pop"
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={onKey}
+      >
+        <div className="flex items-center gap-2.5 border-b border-line px-4">
+          <Search size={16} className="text-muted" />
+          <input
+            ref={input}
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Search mail or type a command"
+            className="h-12 flex-1 bg-transparent text-[14px] outline-none placeholder:text-muted"
+            aria-label="Search"
+          />
+          <Kbd>Esc</Kbd>
+        </div>
+        <div className="max-h-[50vh] overflow-y-auto p-1.5" role="listbox">
+          {items.length === 0 && <div className="px-3 py-6 text-center text-muted">No matches.</div>}
+          {items.map((it, i) => {
+            const header = it.group !== lastGroup ? it.group : null;
+            lastGroup = it.group;
+            return (
+              <div key={it.id}>
+                {header && <div className="px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted">{header}</div>}
+                <button
+                  role="option"
+                  aria-selected={i === active}
+                  onMouseEnter={() => setActive(i)}
+                  onClick={() => choose(it)}
+                  className={cx(
+                    "flex h-9 w-full items-center gap-3 rounded-md px-2.5 text-left",
+                    i === active ? "bg-hover text-ink" : "text-ink-2",
+                  )}
+                >
+                  <span className="text-muted">{it.icon}</span>
+                  <span className="min-w-0 flex-1 truncate">{it.label}</span>
+                  {it.hint && <span className="shrink-0 text-xs text-muted">{it.hint}</span>}
+                  {i === active && <CornerDownLeft size={13} className="shrink-0 text-muted" />}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
