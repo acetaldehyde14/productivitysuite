@@ -1,0 +1,12 @@
+[package]
+name = "ps-core"
+description = "Shared types, settings and paths for the productivity suite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+specta.workspace = true
