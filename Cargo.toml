@@ -26,5 +26,5 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 secrecy = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono", "uuid", "json"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
-specta = { version = "=2.0.0-rc.22", features = ["derive", "chrono", "uuid"] }
+specta = { version = "=2.0.0-rc.22", features = ["derive", "chrono", "uuid", "serde_json"] }
 tempfile = "3"

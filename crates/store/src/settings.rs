@@ -1,5 +1,6 @@
 use ps_core::{Result, Settings};
 
+use crate::audit::insert_audit;
 use crate::{db_err, now_ms, Actor, Db};
 
 const KEY: &str = "app";
@@ -19,9 +20,11 @@ impl Db {
     }
 
     /// Validates and saves settings, and records the change in the audit log.
+    /// Both writes happen in one transaction, so a save is never unaudited.
     pub async fn save_settings(&self, settings: &Settings) -> Result<()> {
         settings.validate()?;
         let json = serde_json::to_string(settings)?;
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
         sqlx::query(
             "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
              ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
@@ -29,16 +32,18 @@ impl Db {
         .bind(KEY)
         .bind(&json)
         .bind(now_ms())
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        self.audit(
+        insert_audit(
+            &mut *tx,
             Actor::User,
             "settings.update",
             None,
             Some(serde_json::to_value(settings)?),
         )
-        .await
+        .await?;
+        tx.commit().await.map_err(db_err)
     }
 }
 

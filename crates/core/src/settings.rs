@@ -55,7 +55,7 @@ impl Default for GstSettings {
 impl Settings {
     /// Checks the values the UI sent before they get saved.
     pub fn validate(&self) -> Result<()> {
-        let code = self.currency.trim();
+        let code = self.currency.as_str();
         if code.len() != 3 || !code.chars().all(|c| c.is_ascii_uppercase()) {
             return Err(Error::Invalid(
                 "currency must be a 3 letter code such as SGD".into(),
@@ -99,6 +99,11 @@ mod tests {
     fn rejects_bad_currency() {
         let s = Settings {
             currency: "sgd".into(),
+            ..Settings::default()
+        };
+        assert!(s.validate().is_err());
+        let s = Settings {
+            currency: " SGD ".into(),
             ..Settings::default()
         };
         assert!(s.validate().is_err());

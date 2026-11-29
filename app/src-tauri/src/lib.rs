@@ -38,6 +38,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     ])
 }
 
+/// Where the UI imports the generated command types from.
+const BINDINGS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts");
+
 /// Writes the TypeScript bindings for the commands above.
 pub fn export_bindings(path: &str) {
     specta_builder()
@@ -54,7 +57,7 @@ pub fn run() {
     let builder = specta_builder();
 
     #[cfg(debug_assertions)]
-    export_bindings("../src/bindings.ts");
+    export_bindings(BINDINGS_PATH);
 
     tauri::Builder::default()
         .invoke_handler(builder.invoke_handler())
@@ -107,6 +110,6 @@ mod tests {
     /// so the frontend types never drift from the Rust commands.
     #[test]
     fn export_typescript_bindings() {
-        super::export_bindings(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts"));
+        super::export_bindings(super::BINDINGS_PATH);
     }
 }

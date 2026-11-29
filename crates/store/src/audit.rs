@@ -36,6 +36,33 @@ pub struct AuditEntry {
     pub detail: Option<String>,
 }
 
+/// Inserts one audit row using any executor, so callers can put it in the
+/// same transaction as the change it records.
+pub(crate) async fn insert_audit<'e, E>(
+    exec: E,
+    actor: Actor,
+    action: &str,
+    subject: Option<&str>,
+    detail: Option<serde_json::Value>,
+) -> Result<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    sqlx::query(
+        "INSERT INTO audit_log (id, at, actor, action, subject, detail) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(Uuid::now_v7().to_string())
+    .bind(now_ms())
+    .bind(actor.as_str())
+    .bind(action)
+    .bind(subject)
+    .bind(detail.map(|d| d.to_string()))
+    .execute(exec)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
 impl Db {
     /// Appends one entry. The audit log is append only.
     pub async fn audit(
@@ -45,19 +72,7 @@ impl Db {
         subject: Option<&str>,
         detail: Option<serde_json::Value>,
     ) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO audit_log (id, at, actor, action, subject, detail) VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(Uuid::now_v7().to_string())
-        .bind(now_ms())
-        .bind(actor.as_str())
-        .bind(action)
-        .bind(subject)
-        .bind(detail.map(|d| d.to_string()))
-        .execute(self.pool())
-        .await
-        .map_err(db_err)?;
-        Ok(())
+        insert_audit(self.pool(), actor, action, subject, detail).await
     }
 
     /// Newest entries first.

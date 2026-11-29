@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, unwrap } from "../api";
-import { Button, PageHeader, Section } from "../components/ui";
+import { Button, Notice, PageHeader, Section } from "../components/ui";
 
 const when = (ms: number) => new Date(ms).toLocaleString();
 
@@ -35,18 +35,21 @@ export function SystemPage() {
             Run a test job
           </Button>
         </div>
+        {ping.isError && <Notice kind="error">Could not queue the test job: {ping.error.message}</Notice>}
+        {jobs.isError && <Notice kind="error">Could not load jobs: {jobs.error.message}</Notice>}
         <Table
           head={["Kind", "Status", "Attempts", "Created", "Last error"]}
           rows={(jobs.data ?? []).map((j) => [j.kind, j.status, `${j.attempts}/${j.maxAttempts}`, when(j.createdAt), j.lastError ?? ""])}
-          empty="No jobs yet."
+          empty={jobs.isError ? "" : "No jobs yet."}
         />
       </Section>
 
       <Section title="Audit log">
+        {audit.isError && <Notice kind="error">Could not load the audit log: {audit.error.message}</Notice>}
         <Table
           head={["When", "Who", "Action", "Subject"]}
           rows={(audit.data ?? []).map((a) => [when(a.at), a.actor, a.action, a.subject ?? ""])}
-          empty="Nothing recorded yet."
+          empty={audit.isError ? "" : "Nothing recorded yet."}
         />
       </Section>
     </div>
@@ -54,7 +57,7 @@ export function SystemPage() {
 }
 
 function Table({ head, rows, empty }: { head: string[]; rows: string[][]; empty: string }) {
-  if (rows.length === 0) return <p className="text-sm text-zinc-500">{empty}</p>;
+  if (rows.length === 0) return empty ? <p className="text-sm text-zinc-500">{empty}</p> : null;
   return (
     <table className="w-full text-left text-sm">
       <thead className="text-xs text-zinc-500">

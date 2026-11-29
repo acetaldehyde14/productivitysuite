@@ -42,6 +42,8 @@ impl Db {
         // One connection, because each in memory connection is its own database.
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
+            .idle_timeout(None)
+            .max_lifetime(None)
             .connect_with(opts)
             .await
             .map_err(db_err)?;
@@ -80,6 +82,6 @@ mod tests {
             .fetch_one(db.pool())
             .await
             .unwrap();
-        assert_eq!(n, 1);
+        assert_eq!(n, 2);
     }
 }

@@ -72,7 +72,10 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
 
 export function Notice({ kind, children }: { kind: "ok" | "error"; children: ReactNode }) {
   return (
-    <p className={`text-sm ${kind === "ok" ? "text-green-700 dark:text-green-400" : "text-red-700 dark:text-red-400"}`}>
+    <p
+      role={kind === "ok" ? "status" : "alert"}
+      className={`text-sm ${kind === "ok" ? "text-green-700 dark:text-green-400" : "text-red-700 dark:text-red-400"}`}
+    >
       {children}
     </p>
   );

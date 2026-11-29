@@ -8,9 +8,11 @@ export function SettingsPage() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => unwrap(api.getSettings()) });
   const [draft, setDraft] = useState<Settings | null>(null);
 
+  // Load the saved values once. After that the form owns the draft, so a
+  // refetch after saving never overwrites what the user is typing.
   useEffect(() => {
-    if (settings.data) setDraft(settings.data);
-  }, [settings.data]);
+    if (settings.data && draft === null) setDraft(settings.data);
+  }, [settings.data, draft]);
 
   const save = useMutation({
     mutationFn: (s: Settings) => unwrap(api.saveSettings(s)),
@@ -33,6 +35,7 @@ export function SettingsPage() {
           save.mutate(draft);
         }}
       >
+        <fieldset disabled={save.isPending} className="contents">
         <Section title="Business">
           <Field label="Business name" hint="Printed on quotes and invoices.">
             <input className={inputClass} value={draft.businessName} onChange={(e) => set({ businessName: e.target.value })} />
@@ -89,6 +92,7 @@ export function SettingsPage() {
           {save.isSuccess && <Notice kind="ok">Saved.</Notice>}
           {save.isError && <Notice kind="error">{save.error.message}</Notice>}
         </div>
+        </fieldset>
       </form>
 
       <Section title="AI provider keys">
@@ -109,14 +113,14 @@ function SecretRow({ name, label }: { name: string; label: string }) {
   const [value, setValue] = useState("");
   const refresh = () => qc.invalidateQueries({ queryKey: ["secret", name] });
 
+  // Recheck the keychain after every attempt. A failed audit write still
+  // means the key changed, so success alone is not a reliable signal.
   const save = useMutation({
     mutationFn: () => unwrap(api.setSecret(name, value)),
-    onSuccess: () => {
-      setValue("");
-      refresh();
-    },
+    onSuccess: () => setValue(""),
+    onSettled: refresh,
   });
-  const remove = useMutation({ mutationFn: () => unwrap(api.deleteSecret(name)), onSuccess: refresh });
+  const remove = useMutation({ mutationFn: () => unwrap(api.deleteSecret(name)), onSettled: refresh });
 
   return (
     <Field label={label} hint={exists.isError ? `Keychain unavailable: ${exists.error.message}` : undefined}>
@@ -125,6 +129,7 @@ function SecretRow({ name, label }: { name: string; label: string }) {
           className={`${inputClass} flex-1`}
           type="password"
           autoComplete="off"
+          disabled={save.isPending}
           placeholder={exists.data ? "Saved. Type a new key to replace it." : "Not set"}
           value={value}
           onChange={(e) => setValue(e.target.value)}
@@ -139,6 +144,7 @@ function SecretRow({ name, label }: { name: string; label: string }) {
         )}
       </div>
       {save.isError && <Notice kind="error">{save.error.message}</Notice>}
+      {remove.isError && <Notice kind="error">{remove.error.message}</Notice>}
     </Field>
   );
 }

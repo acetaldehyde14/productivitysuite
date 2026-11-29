@@ -112,8 +112,9 @@ rateBp: number;
  * GST registration number, printed on tax invoices.
  */
 registrationNo: string }
-export type Job = { id: string; kind: string; payload: string; status: JobStatus; attempts: number; maxAttempts: number; runAfter: number; lastError: string | null; createdAt: number }
+export type Job = { id: string; kind: string; payload: JsonValue; status: JobStatus; attempts: number; maxAttempts: number; runAfter: number; lastError: string | null; createdAt: number }
 export type JobStatus = "queued" | "running" | "done" | "failed"
+export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
  * User settings that the UI edits. Stored as one JSON row in SQLite.
  * 

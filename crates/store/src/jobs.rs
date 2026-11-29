@@ -14,6 +14,7 @@ use ps_core::Result;
 use serde::Serialize;
 use specta::Type;
 use tokio::sync::{watch, Notify};
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::{db_err, now_ms, Db};
@@ -43,7 +44,6 @@ impl JobStatus {
 pub struct Job {
     pub id: String,
     pub kind: String,
-    #[specta(type = String)]
     pub payload: serde_json::Value,
     pub status: JobStatus,
     pub attempts: u32,
@@ -181,10 +181,18 @@ impl JobQueue {
         Ok(())
     }
 
-    /// Puts jobs left in `running` by a crash or forced quit back in the queue.
+    /// Handles jobs left in `running` by a crash or forced quit. An
+    /// interrupted run counts as an attempt: jobs with attempts left go back
+    /// in the queue, and jobs that were on their last attempt are marked failed.
     pub async fn recover_interrupted(&self) -> Result<u64> {
         let res = sqlx::query(
-            "UPDATE jobs SET status = 'queued', updated_at = ? WHERE status = 'running'",
+            "UPDATE jobs SET
+                 status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
+                 last_error = CASE WHEN attempts >= max_attempts
+                                   THEN 'interrupted during its last attempt'
+                                   ELSE last_error END,
+                 updated_at = ?
+             WHERE status = 'running'",
         )
         .bind(now_ms())
         .execute(self.db.pool())
@@ -239,62 +247,144 @@ impl Worker {
         self
     }
 
-    /// Runs every ready job once. Returns how many ran. Useful in tests.
+    /// Runs ready jobs until none are left. Returns the number of attempts
+    /// it made, not distinct jobs: if a job fails and its retry delay passes
+    /// while other jobs run, the same drain can try it again.
     pub async fn drain(&self) -> Result<usize> {
+        self.drain_until(|| false).await
+    }
+
+    /// Like [`Worker::drain`], but checks `stop` before claiming each job.
+    /// A job already running always finishes and has its outcome recorded.
+    async fn drain_until(&self, stop: impl Fn() -> bool) -> Result<usize> {
         let mut n = 0;
-        while let Some(job) = self.queue.claim_next().await? {
+        while !stop() {
+            let Some(job) = self.queue.claim_next().await? else {
+                break;
+            };
             self.run_one(job).await?;
             n += 1;
         }
         Ok(n)
     }
 
-    /// Loops until `shutdown` flips to true. Wakes on new jobs, and polls
-    /// every few seconds for retries whose delay has passed.
+    /// Loops until `shutdown` flips to true or its sender is dropped. Wakes
+    /// on new jobs, and polls every few seconds for retries whose delay has
+    /// passed. Database errors, such as a lock held too long, are logged and
+    /// retried with a growing delay, so the worker never stops on its own.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) -> Result<()> {
-        let recovered = self.queue.recover_interrupted().await?;
-        if recovered > 0 {
-            tracing::info!(recovered, "requeued jobs interrupted by the last shutdown");
+        let mut failures = 0u32;
+        loop {
+            match self.queue.recover_interrupted().await {
+                Ok(n) => {
+                    if n > 0 {
+                        tracing::info!(
+                            recovered = n,
+                            "handled jobs interrupted by the last shutdown"
+                        );
+                    }
+                    break;
+                }
+                Err(e) => {
+                    failures += 1;
+                    tracing::warn!(error = %e, "could not recover interrupted jobs, retrying");
+                    tokio::time::sleep(error_delay(failures)).await;
+                }
+            }
         }
+
+        failures = 0;
         loop {
             if *shutdown.borrow() {
                 return Ok(());
             }
-            if self.drain().await? == 0 {
-                tokio::select! {
-                    _ = self.queue.wake.notified() => {}
-                    _ = tokio::time::sleep(self.idle_poll) => {}
-                    _ = shutdown.changed() => {}
+            let wait = match self.drain_until(|| *shutdown.borrow()).await {
+                Ok(0) => {
+                    failures = 0;
+                    self.idle_poll
+                }
+                Ok(_) => {
+                    failures = 0;
+                    continue;
+                }
+                Err(e) => {
+                    failures += 1;
+                    tracing::warn!(error = %e, failures, "job worker hit a database error, retrying");
+                    error_delay(failures)
+                }
+            };
+            tokio::select! {
+                _ = self.queue.wake.notified() => {}
+                _ = tokio::time::sleep(wait) => {}
+                changed = shutdown.changed() => {
+                    if changed.is_err() {
+                        // Sender dropped: the app is gone, so stop.
+                        return Ok(());
+                    }
                 }
             }
         }
     }
 
     async fn run_one(&self, job: Job) -> Result<()> {
-        let Some(handler) = self.handlers.get(&job.kind).cloned() else {
-            tracing::warn!(kind = %job.kind, id = %job.id, "no handler for job kind");
-            return self
-                .queue
-                .fail(&job, "no handler registered for this job kind")
-                .await;
-        };
         let span =
             tracing::info_span!("job", kind = %job.kind, id = %job.id, attempt = job.attempts);
-        let _guard = span.enter();
-        // Run the handler on its own task, so a panic fails this job instead of the worker.
-        let result = tokio::spawn(handler(job.clone())).await;
-        match result {
-            Ok(Ok(())) => self.queue.complete(&job.id).await,
+        let Some(handler) = self.handlers.get(&job.kind).cloned() else {
+            span.in_scope(|| tracing::warn!("no handler for job kind"));
+            return self
+                .record(&job, Err("no handler registered for this job kind".into()))
+                .instrument(span)
+                .await;
+        };
+
+        // Call the handler inside the spawned task, so a panic while building
+        // its future, or while running it, fails this job and not the worker.
+        let task_job = job.clone();
+        let result =
+            tokio::spawn(async move { handler(task_job).await }.instrument(span.clone())).await;
+        let outcome = match result {
+            Ok(Ok(())) => Ok(()),
             Ok(Err(msg)) => {
-                tracing::warn!(error = %msg, "job failed");
-                self.queue.fail(&job, &msg).await
+                span.in_scope(|| tracing::warn!(error = %msg, "job failed"));
+                Err(msg)
             }
             Err(join_err) => {
-                tracing::error!(error = %join_err, "job panicked");
-                self.queue.fail(&job, "job panicked").await
+                span.in_scope(|| tracing::error!(error = %join_err, "job panicked"));
+                Err("job panicked".to_string())
+            }
+        };
+        self.record(&job, outcome).instrument(span).await
+    }
+
+    /// Saves a finished attempt's outcome. Retries a few times on database
+    /// errors without running the handler again.
+    async fn record(&self, job: &Job, outcome: std::result::Result<(), String>) -> Result<()> {
+        let mut tries = 0u32;
+        loop {
+            let res = match &outcome {
+                Ok(()) => self.queue.complete(&job.id).await,
+                Err(msg) => self.queue.fail(job, msg).await,
+            };
+            match res {
+                Ok(()) => return Ok(()),
+                Err(e) if tries < RECORD_RETRIES => {
+                    tries += 1;
+                    tracing::warn!(error = %e, tries, "could not save job outcome, retrying");
+                    tokio::time::sleep(error_delay(tries)).await;
+                }
+                Err(e) => return Err(e),
             }
         }
     }
+}
+
+/// How many times to retry saving a job outcome before giving up.
+const RECORD_RETRIES: u32 = 5;
+
+/// Delay after repeated database errors: 1s, 2s, 4s, ... up to 30s.
+fn error_delay(failures: u32) -> Duration {
+    let secs = 1u64 << failures.saturating_sub(1).min(5);
+    Duration::from_secs(secs.min(30))
 }
 
 #[cfg(test)]
@@ -370,6 +460,65 @@ mod tests {
         worker.drain().await.unwrap();
         let job = &q.recent(1).await.unwrap()[0];
         assert_eq!(job.last_error.as_deref(), Some("job panicked"));
+    }
+
+    #[tokio::test]
+    async fn panic_before_the_future_is_built_fails_the_job() {
+        let q = queue().await;
+        let worker = Worker::new(q.clone()).on(
+            "bad-early",
+            |_job| -> std::future::Ready<std::result::Result<(), String>> {
+                panic!("panics before returning a future")
+            },
+        );
+        q.enqueue("bad-early", serde_json::json!({})).await.unwrap();
+        worker.drain().await.unwrap();
+        let job = &q.recent(1).await.unwrap()[0];
+        assert_eq!(job.status, JobStatus::Queued);
+        assert_eq!(job.last_error.as_deref(), Some("job panicked"));
+    }
+
+    #[tokio::test]
+    async fn interrupted_last_attempt_is_marked_failed() {
+        let q = queue().await;
+        q.enqueue("demo", serde_json::json!({})).await.unwrap();
+        sqlx::query("UPDATE jobs SET attempts = max_attempts - 1")
+            .execute(q.db.pool())
+            .await
+            .unwrap();
+        let claimed = q.claim_next().await.unwrap().unwrap();
+        assert_eq!(claimed.attempts, claimed.max_attempts);
+        assert_eq!(q.recover_interrupted().await.unwrap(), 1);
+        let job = &q.recent(1).await.unwrap()[0];
+        assert_eq!(job.status, JobStatus::Failed);
+        assert!(q.claim_next().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn run_stops_when_shutdown_sender_is_dropped() {
+        let q = queue().await;
+        let (tx, rx) = watch::channel(false);
+        let handle = tokio::spawn(Worker::new(q).run(rx));
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("worker should stop")
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn drain_until_stops_before_claiming_more() {
+        let q = queue().await;
+        let worker = Worker::new(q.clone()).on("demo", |_job| async { Ok(()) });
+        q.enqueue("demo", serde_json::json!({})).await.unwrap();
+        q.enqueue("demo", serde_json::json!({})).await.unwrap();
+        let checks = AtomicUsize::new(0);
+        let n = worker
+            .drain_until(|| checks.fetch_add(1, Ordering::SeqCst) >= 1)
+            .await
+            .unwrap();
+        assert_eq!(n, 1, "one job ran, then the stop check held the second");
     }
 
     #[tokio::test]
