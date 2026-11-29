@@ -1,0 +1,9 @@
+/target
+node_modules
+/app/dist
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+/app/src-tauri/gen
+*.tsbuildinfo

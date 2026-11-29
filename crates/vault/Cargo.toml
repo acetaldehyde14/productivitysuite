@@ -1,0 +1,12 @@
+[package]
+name = "ps-vault"
+description = "Stores passwords, OAuth tokens and API keys in the OS keychain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ps-core.workspace = true
+keyring.workspace = true
+secrecy.workspace = true
+tracing.workspace = true
