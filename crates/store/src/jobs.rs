@@ -356,8 +356,9 @@ impl Worker {
         self.record(&job, outcome).instrument(span).await
     }
 
-    /// Saves a finished attempt's outcome. Retries a few times on database
-    /// errors without running the handler again.
+    /// Saves a finished attempt's outcome. The handler already ran, so on a
+    /// database error this keeps the outcome and retries the write, with a
+    /// delay capped at 30s, until it succeeds. It never runs the handler again.
     async fn record(&self, job: &Job, outcome: std::result::Result<(), String>) -> Result<()> {
         let mut tries = 0u32;
         loop {
@@ -367,19 +368,15 @@ impl Worker {
             };
             match res {
                 Ok(()) => return Ok(()),
-                Err(e) if tries < RECORD_RETRIES => {
+                Err(e) => {
                     tries += 1;
                     tracing::warn!(error = %e, tries, "could not save job outcome, retrying");
                     tokio::time::sleep(error_delay(tries)).await;
                 }
-                Err(e) => return Err(e),
             }
         }
     }
 }
-
-/// How many times to retry saving a job outcome before giving up.
-const RECORD_RETRIES: u32 = 5;
 
 /// Delay after repeated database errors: 1s, 2s, 4s, ... up to 30s.
 fn error_delay(failures: u32) -> Duration {
