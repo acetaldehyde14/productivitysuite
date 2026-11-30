@@ -186,9 +186,15 @@ impl From<AccountRow> for MailAccount {
 }
 
 const SUMMARY_COLS: &str = "m.id, m.account_id, m.from_name, m.from_addr, m.subject, m.snippet,
-    COALESCE(m.sent_at, m.received_at) AS date, m.seen, m.answered, m.flagged,
+    COALESCE(m.sent_at, m.received_at) AS date, m.seen,
+    (m.answered OR EXISTS (SELECT 1 FROM reply_drafts d WHERE d.message_id = m.id AND d.status = 'sent')) AS answered,
+    m.flagged,
     m.handled_at IS NOT NULL AS handled, m.attachments_json != '[]' AS has_attachments,
     t.category, t.priority, t.needs_reply, t.summary AS t_summary, t.model";
+
+/// No reply to the message went out from this app.
+const NOT_REPLIED_HERE: &str =
+    "NOT EXISTS (SELECT 1 FROM reply_drafts d WHERE d.message_id = m.id AND d.status = 'sent')";
 
 #[derive(sqlx::FromRow)]
 struct SummaryRow {
@@ -519,7 +525,8 @@ impl Db {
                 b.push(" AND m.handled_at IS NULL");
             }
             MailView::NeedsReply => {
-                b.push(" AND m.handled_at IS NULL AND m.answered = 0 AND t.needs_reply = 1");
+                b.push(" AND m.handled_at IS NULL AND m.answered = 0 AND t.needs_reply = 1 AND ")
+                    .push(NOT_REPLIED_HERE);
             }
             MailView::Done => {
                 b.push(" AND m.handled_at IS NOT NULL");
@@ -629,7 +636,8 @@ impl Db {
             "SELECT
                  COUNT(*),
                  COALESCE(SUM(m.seen = 0), 0),
-                 COALESCE(SUM(m.answered = 0 AND t.needs_reply = 1), 0),
+                 COALESCE(SUM(m.answered = 0 AND t.needs_reply = 1 AND NOT EXISTS (
+                     SELECT 1 FROM reply_drafts d WHERE d.message_id = m.id AND d.status = 'sent')), 0),
                  COALESCE(SUM(t.message_id IS NULL), 0)
              FROM messages m LEFT JOIN triage t ON t.message_id = m.id
              WHERE m.handled_at IS NULL",

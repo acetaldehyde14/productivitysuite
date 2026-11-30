@@ -47,7 +47,7 @@ Full plan and system design: https://claude.ai/artifact/Acv2HoeD6CoYZsqfvK5NdT
 | `crates/vault` | `ps-vault` | `Vault` trait, `KeyringVault` (OS keychain), `MemoryVault` for tests |
 | `crates/mail` | `ps-mail` | IMAP and POP3 connect (TLS, STARTTLS or none), inbox sync for both, IDLE watcher or POP3 polling, SMTP login check with an optional separate login, MIME parsing, HTML sanitizer, raw `.eml` store |
 | `crates/llm` | `ps-llm` | `Provider` trait, `Anthropic` (native Claude API), `OpenAiCompatible` (OpenAI, xAI Grok, Z.ai GLM and self hosted), `Ollama`, `from_settings`, `list_models`, `extract_json` |
-| `crates/agent` | `ps-agent` | Triage of new mail, the daily digest, spreadsheet column mapping. Prompts treat mail and cells as JSON data |
+| `crates/agent` | `ps-agent` | Triage of new mail, the daily digest, spreadsheet column mapping, reply drafts (`reply`) and lookups that ask the user when nothing is found (`lookup`). Prompts treat mail and cells as JSON data |
 | `crates/index` | `ps-index` | Spreadsheet reading (calamine, csv), text extraction (PDF, Word, text), chunking, `Embedder` trait with `HashEmbedder`, folder scan, hybrid search (FTS5 plus vectors, RRF) |
 | `app/src-tauri` | `ps-app` | Tauri 2 shell. `services.rs` wires job handlers, three workers, IDLE watchers and timers |
 | `app/src` | | React 19, TypeScript, Tailwind 4, TanStack Query, lucide icons |
@@ -130,6 +130,11 @@ CI runs all of the above on Linux, Windows and macOS.
   function gets a test.
 - **Errors.** Library crates return `ps_core::Error`. The UI gets
   `CmdError { kind, message }`.
+- **Reply drafts.** Lookup order is product list (priced in Rust), then the
+  user's earlier answers (`questions` table), then indexed files. File
+  passages are hints for the user only and never reach the drafting
+  prompt. Anything not found becomes a question and a `[[gap]]` in the
+  draft, and a draft with gaps cannot be approved.
 - **Writing.** User facing text is plain and direct. Short sentences.
 
 ## Roadmap
@@ -139,7 +144,7 @@ CI runs all of the above on Linux, Windows and macOS.
 | 0 | Foundations: workspace, SQLite, settings, job queue, keychain, shell, CI | Done |
 | 1 | One IMAP and SMTP account, sync with IDLE, safe HTML reader, LLM layer (OpenAI compatible and Ollama), triage, daily digest | Done |
 | 2 | Customers, products, stock, price rules, AI mapped spreadsheet import, folder indexing, hybrid search | Done |
-| 3 | Quote drafts: extraction, product matching, tool loop, review queue, approve and send, quote PDF | Next |
+| 3 | Quote drafts: extraction, product matching, tool loop, review queue, approve and send, quote PDF | In progress: reply drafts, lookups and questions, review page, approve and send are in. Quote PDF next |
 | 4 | Invoices: drafts, numbering, GST, PDF, learn from approved replies | |
 | 5 | More providers: OAuth, several accounts, Gemini, built in local models, OCR. (Claude, OpenAI, Grok, Z.ai and POP3 are in already) | |
 | 6 | Installers, signing, auto updates, backups | |

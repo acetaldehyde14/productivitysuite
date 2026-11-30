@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
-import { AlertTriangle, Boxes, ChevronRight, ExternalLink, FileText, FolderPlus, FolderSearch, RefreshCw, Users } from "lucide-react";
+import { AlertTriangle, Boxes, ChevronRight, ExternalLink, FileText, FolderPlus, FolderSearch, HardDrive, RefreshCw, Users } from "lucide-react";
 import { api, unwrap, type IndexRoot } from "../api";
 import { Badge, Button, ConfirmButton, cx, Empty, Notice, Spinner, TopBar } from "../components/ui";
 import { ago, bytes, money, qty } from "../lib/format";
@@ -36,6 +36,7 @@ export function FilesPage() {
         <Button variant="ghost" size="sm" onClick={() => rescan.mutate()} disabled={rescan.isPending || !roots.data?.length}>
           <RefreshCw size={13} className={rescan.isPending ? "animate-spin" : ""} /> Rescan
         </Button>
+        <DrivePicker onPick={(p) => add.mutate(p)} indexed={(roots.data ?? []).map((r) => r.path)} disabled={add.isPending} />
         <Button size="sm" onClick={pick} disabled={add.isPending}>
           <FolderPlus size={13} /> Add a folder
         </Button>
@@ -55,7 +56,7 @@ export function FilesPage() {
           {add.isError && <div className="px-5 pt-3"><Notice kind="error">{add.error.message}</Notice></div>}
           {roots.data?.length === 0 && (
             <Empty icon={<FolderSearch size={22} />} title="No folders yet">
-              Add the folders that hold price sheets, past quotes, spec sheets and terms.
+              Add the folders that hold price sheets, past quotes, spec sheets and terms, or a whole drive. Program and system folders are skipped.
             </Empty>
           )}
           {(roots.data ?? []).map((r) => (
@@ -211,5 +212,48 @@ function Group({ title, icon, children }: { title: string; icon: React.ReactNode
       </h3>
       <div className="flex flex-col">{children}</div>
     </section>
+  );
+}
+
+/** Adds a whole drive, or the home folder, in one click. */
+function DrivePicker({ onPick, indexed, disabled }: { onPick: (path: string) => void; indexed: string[]; disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const drives = useQuery({ queryKey: ["drives"], queryFn: () => unwrap(api.listDrives()), enabled: open });
+  const norm = (p: string) => p.replace(/[\\/]+$/, "").toLowerCase();
+  const have = new Set(indexed.map(norm));
+  return (
+    <div className="relative">
+      <Button variant="secondary" size="sm" onClick={() => setOpen((v) => !v)} disabled={disabled} aria-expanded={open}>
+        <HardDrive size={13} /> Add a drive
+      </Button>
+      {open && (
+        <div className="absolute right-0 top-8 z-20 w-72 rounded-lg border border-line bg-panel p-1 shadow-lg" onMouseLeave={() => setOpen(false)}>
+          {drives.isLoading && <div className="p-2"><Spinner /></div>}
+          {drives.data?.length === 0 && <p className="p-2 text-xs text-muted">No drives found.</p>}
+          {(drives.data ?? []).map((d) => {
+            const added = have.has(norm(d.path));
+            return (
+              <button
+                key={d.path}
+                disabled={added}
+                onClick={() => {
+                  onPick(d.path);
+                  setOpen(false);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover disabled:opacity-50"
+              >
+                <HardDrive size={13} className="shrink-0 text-muted" />
+                <span className="font-medium">{d.label}</span>
+                <span className="min-w-0 flex-1 truncate text-xs text-muted">{d.path}</span>
+                {added && <span className="text-[11px] text-muted">Added</span>}
+              </button>
+            );
+          })}
+          <p className="border-t border-line-soft px-2 pb-1 pt-2 text-[11px] leading-snug text-muted">
+            A whole drive takes a while the first time. Windows, program and app data folders are skipped.
+          </p>
+        </div>
+      )}
+    </div>
   );
 }

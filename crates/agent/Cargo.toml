@@ -9,6 +9,7 @@ license.workspace = true
 ps-core.workspace = true
 ps-store.workspace = true
 ps-llm.workspace = true
+ps-index.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -17,3 +18,4 @@ async-trait = "0.1"
 
 [dev-dependencies]
 tokio.workspace = true
+tempfile.workspace = true

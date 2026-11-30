@@ -7,8 +7,8 @@
 //!   shows up within seconds, or checks a POP3 inbox every few minutes.
 //! * [`parse`] turns raw MIME into stored fields, and [`sanitize`] makes
 //!   HTML safe to show.
-//! * [`smtp`] checks that the SMTP login works. Sending arrives with the
-//!   review queue in phase 3, behind an approved draft.
+//! * [`smtp`] checks that the SMTP login works, and sends a reply only
+//!   after the user approved that exact draft.
 //!
 //! Every message body is untrusted input. Nothing here follows links,
 //! loads remote content or runs scripts from mail.
