@@ -18,6 +18,7 @@ listen<string>("data-changed", (e) => {
     digest: [["digest"]],
     business: [["products"], ["product"], ["customers"], ["customer"], ["businessCounts"], ["tiers"], ["rules"], ["categories"], ["price"], ["search"]],
     index: [["indexRoots"], ["documents"], ["search"]],
+    review: [["drafts"], ["draft"], ["questions"], ["reviewCounts"]],
   };
   for (const key of keys[e.payload] ?? [[]]) queryClient.invalidateQueries({ queryKey: key });
 }).catch(() => {

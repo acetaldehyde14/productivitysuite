@@ -23,7 +23,7 @@ import { FilesPage } from "./pages/Files";
 import { ImportPage } from "./pages/Import";
 import { InboxPage } from "./pages/Inbox";
 import { InventoryPage } from "./pages/Inventory";
-import { Placeholder } from "./pages/Placeholder";
+import { ReviewPage } from "./pages/Review";
 import { SettingsPage } from "./pages/Settings";
 import { SystemPage } from "./pages/System";
 import { TodayPage } from "./pages/Today";
@@ -62,11 +62,7 @@ export default function App() {
           {(page === "inbox" || page === "needsReply" || page === "done") && (
             <InboxPage key={page} view={page} selectedId={selectedId} onSelect={(id) => setSelectedId(id)} />
           )}
-          {page === "review" && (
-            <Placeholder title="Review queue" phase={3}>
-              AI drafted quote replies wait here until you edit and approve them. Nothing is sent without you.
-            </Placeholder>
-          )}
+          {page === "review" && <ReviewPage />}
           {page === "inventory" && <InventoryPage />}
           {page === "customers" && <CustomersPage />}
           {page === "files" && <FilesPage />}
@@ -85,6 +81,7 @@ function Sidebar() {
   const counts = useQuery({ queryKey: ["counts"], queryFn: () => unwrap(api.mailCounts()), refetchInterval: 60_000 });
   const accounts = useQuery({ queryKey: ["accounts"], queryFn: () => unwrap(api.listAccounts()), refetchInterval: 60_000 });
   const business = useQuery({ queryKey: ["businessCounts"], queryFn: () => unwrap(api.businessCounts()) });
+  const review = useQuery({ queryKey: ["reviewCounts"], queryFn: () => unwrap(api.reviewCounts()), refetchInterval: 60_000 });
   const name = settings.data?.businessName || "Your business";
   const lastSync = Math.max(0, ...(accounts.data ?? []).map((a) => a.lastSyncAt ?? 0));
   const syncError = accounts.data?.find((a) => a.lastError)?.lastError;
@@ -118,7 +115,7 @@ function Sidebar() {
 
       <div className="mt-5 px-4 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted">Business</div>
       <div className="flex flex-col gap-px px-2">
-        <NavItem page="review" icon={<FileCheck2 size={15} />} label="Review queue" soon />
+        <NavItem page="review" icon={<FileCheck2 size={15} />} label="Review" count={(review.data?.drafts ?? 0) + (review.data?.openQuestions ?? 0)} strong />
         <NavItem page="inventory" icon={<Boxes size={15} />} label="Inventory" count={business.data?.products} />
         <NavItem page="customers" icon={<Users size={15} />} label="Customers" count={business.data?.customers} />
         <NavItem page="files" icon={<FolderSearch size={15} />} label="Files" />

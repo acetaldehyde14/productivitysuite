@@ -12,6 +12,7 @@ pub mod mail;
 pub mod money;
 pub mod paths;
 pub mod pricing;
+pub mod reply;
 pub mod settings;
 
 pub use ai::{AiProvider, AiSettings};
@@ -19,4 +20,7 @@ pub use business::{Customer, PriceRule, PriceTier, Product, StockLevel};
 pub use error::{Error, Result};
 pub use mail::{Address, AttachmentInfo, Category, MailAccount, Protocol, Security};
 pub use paths::AppPaths;
+pub use reply::{
+    AnswerFact, DraftStatus, FileHint, Lookup, LookupKind, ProductFact, QuestionStatus,
+};
 pub use settings::{GstSettings, Settings};

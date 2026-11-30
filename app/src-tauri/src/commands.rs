@@ -6,14 +6,14 @@
 use ps_core::import::{SheetKind, SheetMapping};
 use ps_core::pricing::PriceQuote;
 use ps_core::{
-    AiSettings, Customer, MailAccount, PriceRule, PriceTier, Product, Protocol, Settings,
-    StockLevel,
+    AiSettings, Customer, Lookup, LookupKind, MailAccount, PriceRule, PriceTier, Product, Protocol,
+    QuestionStatus, Settings, StockLevel,
 };
-use ps_index::FileHit;
+use ps_index::{Drive, FileHit};
 use ps_store::{
-    Actor, AuditEntry, BusinessCounts, CustomerRow, Digest, DocumentInfo, ImportReport, IndexRoot,
-    Job, MailCounts, MessageDetail, MessageQuery, MessageSummary, ProductQuery, ProductRow,
-    StockMovement, Triage,
+    Actor, AuditEntry, BusinessCounts, CustomerRow, Digest, DocumentInfo, DraftContent,
+    ImportReport, IndexRoot, Job, MailCounts, MessageDetail, MessageQuery, MessageSummary,
+    ProductQuery, ProductRow, Question, ReplyDraft, ReviewCounts, StockMovement, Triage,
 };
 use ps_vault::SecretString;
 use serde::Serialize;
@@ -1015,4 +1015,230 @@ pub async fn list_models(
     };
     let (models, error) = ps_llm::list_models(&ai, local_only, key).await;
     Ok(ModelList { models, error })
+}
+
+// ---- reply drafts ----
+//
+// The AI writes drafts. Only these user commands edit, approve, send or
+// throw them away. Sending checks approval and the content hash in the
+// store before anything reaches SMTP.
+
+fn review_changed(state: &AppState) {
+    services::emit(&state.ctx.app, "review");
+    services::emit(&state.ctx.app, "mail");
+}
+
+/// Drafts a reply to one message now, with the user's optional notes on
+/// what it should say. Replaces any open draft for that message.
+#[tauri::command]
+#[specta::specta]
+pub async fn draft_reply(
+    state: State<'_, AppState>,
+    message_id: String,
+    instructions: Option<String>,
+) -> CmdResult<ReplyDraft> {
+    let p = services::provider(&state.db, &state.vault)
+        .await?
+        .ok_or_else(no_ai)?;
+    let settings = state.db.settings().await?;
+    let headers = state.db.reply_headers(&message_id).await?;
+    let account = state.db.account(&headers.account_id).await?;
+    let opts = ps_agent::reply::DraftOptions {
+        business_name: settings.business_name,
+        sender_name: account.display_name,
+        currency: settings.currency,
+        gst: settings.gst,
+        instructions: instructions.unwrap_or_default(),
+    };
+    let d = ps_agent::reply::draft_reply(
+        &state.db,
+        p.as_ref(),
+        state.ctx.embedder.as_ref(),
+        &message_id,
+        &opts,
+    )
+    .await?;
+    review_changed(&state);
+    Ok(d)
+}
+
+/// The draft in play for a message, if any.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_draft(
+    state: State<'_, AppState>,
+    message_id: String,
+) -> CmdResult<Option<ReplyDraft>> {
+    Ok(state.db.latest_draft(&message_id).await?)
+}
+
+/// Drafts waiting on the user.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_drafts(state: State<'_, AppState>) -> CmdResult<Vec<ReplyDraft>> {
+    Ok(state.db.open_drafts(200).await?)
+}
+
+/// Saves the user's edits. An approved draft goes back to draft.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_draft(
+    state: State<'_, AppState>,
+    id: String,
+    content: DraftContent,
+) -> CmdResult<ReplyDraft> {
+    let d = state.db.update_draft(&id, &content).await?;
+    services::emit(&state.ctx.app, "review");
+    Ok(d)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn approve_draft(state: State<'_, AppState>, id: String) -> CmdResult<ReplyDraft> {
+    let d = state.db.approve_draft(&id).await?;
+    services::emit(&state.ctx.app, "review");
+    Ok(d)
+}
+
+/// Sends an approved draft through the account's SMTP server. The store
+/// refuses unless the draft is approved and unchanged since.
+#[tauri::command]
+#[specta::specta]
+pub async fn send_draft(state: State<'_, AppState>, id: String) -> CmdResult<ReplyDraft> {
+    let d = state.db.claim_for_send(&id).await?;
+    let outcome = async {
+        let account = state.db.account(&d.account_id).await?;
+        let headers = state.db.reply_headers(&d.message_id).await?;
+        let password = ps_mail::load_smtp_password(state.vault.clone(), &account).await?;
+        let mail = ps_mail::smtp::Outgoing {
+            to: d.to.clone(),
+            cc: d.cc.clone(),
+            subject: d.subject.clone(),
+            body: d.body.clone(),
+            in_reply_to: headers.message_id,
+            references: headers.in_reply_to,
+        };
+        ps_mail::smtp::send(&account, &password, &mail).await
+    }
+    .await;
+    let failed = outcome.as_ref().err().map(|e| e.to_string());
+    let d = state
+        .db
+        .finish_send(&id, outcome.map_err(|e| e.to_string()))
+        .await?;
+    review_changed(&state);
+    match failed {
+        Some(message) => Err(CmdError {
+            kind: "mail".into(),
+            message,
+        }),
+        None => Ok(d),
+    }
+}
+
+/// Puts an approved draft, or one stuck mid send, back to draft.
+#[tauri::command]
+#[specta::specta]
+pub async fn reopen_draft(state: State<'_, AppState>, id: String) -> CmdResult<ReplyDraft> {
+    let d = state.db.reopen_draft(&id).await?;
+    services::emit(&state.ctx.app, "review");
+    Ok(d)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn discard_draft(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.db.discard_draft(&id).await?;
+    review_changed(&state);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn review_counts(state: State<'_, AppState>) -> CmdResult<ReviewCounts> {
+    Ok(state.db.review_counts().await?)
+}
+
+// ---- lookups and questions ----
+
+/// Looks up a price or fact in the product list, earlier answers and the
+/// indexed folders. When nothing settles it, a question is saved for the
+/// user to answer.
+#[tauri::command]
+#[specta::specta]
+pub async fn lookup(
+    state: State<'_, AppState>,
+    kind: LookupKind,
+    item: String,
+    qty: u32,
+    customer_id: Option<String>,
+) -> CmdResult<Lookup> {
+    let l = ps_agent::lookup::lookup(
+        &state.db,
+        state.ctx.embedder.as_ref(),
+        &ps_agent::lookup::LookupRequest {
+            kind,
+            item: &item,
+            question: "",
+            qty: qty.max(1) as i64,
+            customer_id: customer_id.as_deref(),
+            message_id: None,
+            ask: true,
+        },
+    )
+    .await?;
+    if l.question_id.is_some() {
+        services::emit(&state.ctx.app, "review");
+    }
+    Ok(l)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_questions(
+    state: State<'_, AppState>,
+    status: Option<QuestionStatus>,
+) -> CmdResult<Vec<Question>> {
+    Ok(state.db.questions(status, 300).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn questions_by_ids(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> CmdResult<Vec<Question>> {
+    Ok(state.db.questions_by_ids(&ids).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn answer_question(
+    state: State<'_, AppState>,
+    id: String,
+    answer: String,
+) -> CmdResult<Question> {
+    let q = state.db.answer_question(&id, &answer).await?;
+    services::emit(&state.ctx.app, "review");
+    Ok(q)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_question(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.db.dismiss_question(&id).await?;
+    services::emit(&state.ctx.app, "review");
+    Ok(())
+}
+
+/// Drives and top folders the user can add for search in one click.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_drives() -> CmdResult<Vec<Drive>> {
+    tauri::async_runtime::spawn_blocking(ps_index::list_drives)
+        .await
+        .map_err(|e| CmdError {
+            kind: "io".into(),
+            message: format!("listing drives failed: {e}"),
+        })
 }

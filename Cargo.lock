@@ -4002,10 +4002,12 @@ dependencies = [
  "async-trait",
  "chrono",
  "ps-core",
+ "ps-index",
  "ps-llm",
  "ps-store",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -4113,9 +4115,11 @@ name = "ps-store"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "hex",
  "ps-core",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "specta",
  "sqlx",
  "tempfile",
