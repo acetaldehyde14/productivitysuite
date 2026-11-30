@@ -46,6 +46,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         commands::sync_now,
         commands::list_messages,
         commands::get_message,
+        commands::message_html,
+        commands::open_mail_link,
         commands::mail_counts,
         commands::set_handled,
         commands::retriage,

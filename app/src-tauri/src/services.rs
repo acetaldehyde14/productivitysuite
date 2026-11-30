@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ps_agent::{digest, triage};
-use ps_core::{MailAccount, Result};
+use ps_core::{IgnoreRules, MailAccount, Result};
 use ps_llm::Provider;
 use ps_store::{Db, Job, JobQueue, Worker};
 use ps_vault::Vault;
@@ -95,6 +95,9 @@ async fn run_sync(ctx: Ctx, job: Job) -> std::result::Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     if !report.new_ids.is_empty() {
+        // Rules need no AI, so routine mail is filed away even when no
+        // provider is set up.
+        apply_rules(&ctx).await?;
         ctx.jobs
             .enqueue_unique(TRIAGE, json!({}))
             .await
@@ -104,7 +107,29 @@ async fn run_sync(ctx: Ctx, job: Job) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Most untriaged messages one rules pass looks at.
+const RULES_BATCH: u32 = 2_000;
+
+/// Files away untriaged mail that matches an ignore rule. Returns how many.
+pub async fn apply_rules(ctx: &Ctx) -> std::result::Result<u32, String> {
+    let settings = ctx.db.settings().await.map_err(|e| e.to_string())?;
+    let rules = IgnoreRules::new(&settings.mail.ignore_rules).map_err(|e| e.to_string())?;
+    let filed = ctx
+        .db
+        .apply_ignore_rules(&rules, RULES_BATCH)
+        .await
+        .map_err(|e| e.to_string())?;
+    if filed > 0 {
+        tracing::info!(filed, "filed mail away by rule");
+    }
+    Ok(filed)
+}
+
 async fn run_triage(ctx: Ctx) -> std::result::Result<(), String> {
+    // Rules first, so ignored mail never reaches the model.
+    if apply_rules(&ctx).await? > 0 {
+        emit(&ctx.app, "mail");
+    }
     let Some(p) = provider(&ctx.db, &ctx.vault)
         .await
         .map_err(|e| e.to_string())?

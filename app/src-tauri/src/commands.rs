@@ -390,6 +390,96 @@ pub async fn get_message(state: State<'_, AppState>, id: String) -> CmdResult<Me
     Ok(state.db.message(&id).await?)
 }
 
+/// A message's HTML for the reader.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageHtml {
+    pub html: String,
+    /// True when remote pictures were left out.
+    pub blocked_remote: bool,
+}
+
+/// The HTML body to show. Remote pictures load when the user turned them
+/// on in Settings, or asked for them on this message with `show_remote`.
+/// They are read again from the raw `.eml`, because the stored copy never
+/// keeps them. Scripts are never kept. `None` for plain text mail.
+#[tauri::command]
+#[specta::specta]
+pub async fn message_html(
+    state: State<'_, AppState>,
+    id: String,
+    show_remote: bool,
+) -> CmdResult<Option<MessageHtml>> {
+    let stored = state.db.message(&id).await?;
+    let Some(stored_html) = stored.body_html else {
+        return Ok(None);
+    };
+    let remote = show_remote || state.db.settings().await?.mail.remote_images;
+    let hash = state.db.raw_hash(&id).await?;
+    let path = ps_mail::raw::path_for(&state.ctx.mail_dir, &hash);
+    // Reading and parsing a big message is blocking work.
+    let read = tauri::async_runtime::spawn_blocking(move || {
+        std::fs::read(&path).map(|raw| ps_mail::parse::view_html(&raw, remote))
+    })
+    .await;
+    let fresh = match read {
+        Ok(Ok(html)) => html,
+        Ok(Err(e)) => {
+            tracing::warn!(message = %id, error = %e, "raw mail file missing, showing the stored copy");
+            None
+        }
+        Err(e) => {
+            tracing::warn!(message = %id, error = %e, "could not read the raw mail");
+            None
+        }
+    };
+    Ok(Some(match fresh {
+        Some(c) => MessageHtml {
+            html: c.html,
+            blocked_remote: c.blocked_remote,
+        },
+        None => MessageHtml {
+            html: stored_html,
+            blocked_remote: false,
+        },
+    }))
+}
+
+/// Opens a link from a mail in the default browser or mail app. Only
+/// http, https and mailto links, and only when links are turned on.
+#[tauri::command]
+#[specta::specta]
+pub async fn open_mail_link(state: State<'_, AppState>, url: String) -> CmdResult<()> {
+    if !state.db.settings().await?.mail.open_links {
+        return Err(CmdError {
+            kind: "invalid".into(),
+            message: "Opening links from mail is turned off in Settings.".into(),
+        });
+    }
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:"))
+        || url.chars().any(char::is_control)
+    {
+        return Err(CmdError {
+            kind: "invalid".into(),
+            message: "Only web and email links can be opened.".into(),
+        });
+    }
+    use tauri_plugin_opener::OpenerExt;
+    state
+        .ctx
+        .app
+        .opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| CmdError {
+            kind: "io".into(),
+            message: format!("could not open the link: {e}"),
+        })
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn mail_counts(state: State<'_, AppState>) -> CmdResult<MailCounts> {

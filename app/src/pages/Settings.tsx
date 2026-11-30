@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, RefreshCw, XCircle } from "lucide-react";
-import { api, unwrap, type AiProvider, type ConnectionTest, type MailAccount, type Protocol, type Security, type Settings } from "../api";
+import { CheckCircle2, Plus, RefreshCw, Trash2, XCircle } from "lucide-react";
+import { api, unwrap, type AiProvider, type ConnectionTest, type IgnoreRule, type MailAccount, type Protocol, type Security, type Settings } from "../api";
 import { Button, Field, inputClass, Notice, Section, Toggle, TopBar } from "../components/ui";
 import { ago } from "../lib/format";
 import { autoScale, currentScale, getScaleChoice, onScaleChange, SCALE_STEPS, setScaleChoice, type ScaleChoice } from "../lib/scale";
@@ -487,6 +487,7 @@ function AppSettings() {
   const set = (patch: Partial<Settings>) => setDraft({ ...draft, ...patch });
   const setGst = (patch: Partial<Settings["gst"]>) => setDraft({ ...draft, gst: { ...draft.gst, ...patch } });
   const setAi = (patch: Partial<Settings["ai"]>) => setDraft({ ...draft, ai: { ...draft.ai, ...patch } });
+  const setMail = (patch: Partial<Settings["mail"]>) => setDraft({ ...draft, mail: { ...draft.mail, ...patch } });
   const provider = providerInfo(draft.ai.provider);
   const dirty = JSON.stringify(draft) !== JSON.stringify(settings.data);
 
@@ -564,6 +565,29 @@ function AppSettings() {
               ))}
             </select>
           </Field>
+        </Section>
+
+        <Section title="Mail" hint="How messages are shown in the reader.">
+          <Toggle
+            checked={draft.mail.remoteImages}
+            onChange={(remoteImages) => setMail({ remoteImages })}
+            label="Load pictures from the internet"
+            hint="Off by default. Remote pictures tell the sender when and where you opened the mail. When off, you can still show them for one message."
+          />
+          <Toggle
+            checked={draft.mail.openLinks}
+            onChange={(openLinks) => setMail({ openLinks })}
+            label="Open links in your browser"
+            hint="Click a link in a mail to open it. Point at a link first to see where it really goes."
+          />
+          <p className="text-xs text-muted">Scripts in mail never run. No mail client runs them, and here they could reach the app itself.</p>
+        </Section>
+
+        <Section
+          title="Ignore rules"
+          hint="Mail matching a rule is marked done and never sent to the AI. Patterns ignore case. The sender is matched as Name <address>."
+        >
+          <IgnoreRulesEditor rules={draft.mail.ignoreRules} onChange={(ignoreRules) => setMail({ ignoreRules })} />
         </Section>
 
         <Section title="Business">
@@ -751,5 +775,49 @@ function SecretRow({ name, label, hint }: { name: string; label: string; hint?: 
       {save.isError && <Notice kind="error">{save.error.message}</Notice>}
       {remove.isError && <Notice kind="error">{remove.error.message}</Notice>}
     </Field>
+  );
+}
+
+// ---- ignore rules ----
+
+function IgnoreRulesEditor({ rules, onChange }: { rules: IgnoreRule[]; onChange: (r: IgnoreRule[]) => void }) {
+  const update = (i: number, patch: Partial<IgnoreRule>) => onChange(rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <div className="flex flex-col gap-3">
+      {rules.length === 0 && <p className="text-xs text-muted">No rules. All mail goes to the AI.</p>}
+      {rules.map((r, i) => (
+        <div key={i} className="rounded-lg border border-line-soft p-3">
+          <div className="mb-2 flex items-center gap-2">
+            <input
+              className={`${inputClass} flex-1 font-medium`}
+              value={r.name}
+              placeholder="Rule name"
+              onChange={(e) => update(i, { name: e.target.value })}
+              aria-label="Rule name"
+            />
+            <label className="flex items-center gap-1.5 text-xs text-ink-2">
+              <input type="checkbox" checked={r.enabled} onChange={(e) => update(i, { enabled: e.target.checked })} />
+              On
+            </label>
+            <Button variant="ghost" size="sm" onClick={() => onChange(rules.filter((_, j) => j !== i))} title="Delete this rule">
+              <Trash2 size={13} />
+            </Button>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Sender pattern" hint="Empty matches any sender.">
+              <input className={`${inputClass} font-mono text-xs`} value={r.from} onChange={(e) => update(i, { from: e.target.value })} placeholder="@example\.com>$" />
+            </Field>
+            <Field label="Subject pattern" hint="Empty matches any subject.">
+              <input className={`${inputClass} font-mono text-xs`} value={r.subject} onChange={(e) => update(i, { subject: e.target.value })} placeholder="receipt|statement" />
+            </Field>
+          </div>
+        </div>
+      ))}
+      <div>
+        <Button variant="secondary" size="sm" onClick={() => onChange([...rules, { name: "", enabled: true, from: "", subject: "" }])}>
+          <Plus size={13} /> Add rule
+        </Button>
+      </div>
+    </div>
   );
 }

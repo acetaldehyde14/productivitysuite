@@ -51,6 +51,7 @@ export const CATEGORY: Record<Category, { label: string; dot: string }> = {
   support: { label: "Support", dot: "bg-rose-500" },
   supplier: { label: "Supplier", dot: "bg-teal-500" },
   newsletter: { label: "Newsletter", dot: "bg-zinc-400" },
+  marketing: { label: "Marketing", dot: "bg-orange-400" },
   personal: { label: "Personal", dot: "bg-emerald-500" },
   other: { label: "Other", dot: "bg-zinc-400" },
 };

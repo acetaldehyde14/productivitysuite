@@ -3,7 +3,9 @@
 //! The reader shows mail in a sandboxed frame with scripts off and a strict
 //! content policy. This is the first layer: it removes scripts, forms,
 //! frames, event handlers and anything that loads from the network, so a
-//! tracking pixel or a remote stylesheet never fires.
+//! tracking pixel or a remote stylesheet never fires. The one exception is
+//! remote pictures, which the user can choose to load. Scripts are never
+//! kept, whatever the settings say.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -33,7 +35,9 @@ fn unsafe_css(value: &str) -> bool {
     .any(|bad| v.contains(bad))
 }
 
-pub fn sanitize_html(input: &str) -> CleanHtml {
+/// `remote_images` keeps `http` and `https` picture sources. Everything
+/// else that loads from the network is removed either way.
+pub fn sanitize_html(input: &str, remote_images: bool) -> CleanHtml {
     let blocked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = blocked.clone();
     let tags: HashSet<&str> = [
@@ -115,8 +119,9 @@ pub fn sanitize_html(input: &str) -> CleanHtml {
         .generic_attributes(generic)
         .add_tag_attributes("a", ["href"])
         .add_tag_attributes("img", ["src", "alt"])
-        // Only inline images. cid: parts are not served yet, and remote
-        // images would tell the sender when and where the mail was opened.
+        // Inline images, and remote ones only when the user allows them:
+        // they tell the sender when and where the mail was opened. cid:
+        // parts are not served yet.
         .url_schemes(["http", "https", "mailto", "data"].into_iter().collect())
         .link_rel(Some("noopener noreferrer nofollow"))
         .set_tag_attribute_value("a", "target", "_blank")
@@ -124,7 +129,9 @@ pub fn sanitize_html(input: &str) -> CleanHtml {
             (_, "style") if unsafe_css(value) => None,
             ("img", "src") => {
                 let v = value.trim_start().to_ascii_lowercase();
-                if v.starts_with("data:image/") && !v.starts_with("data:image/svg") {
+                let inline = v.starts_with("data:image/") && !v.starts_with("data:image/svg");
+                let remote = v.starts_with("https://") || v.starts_with("http://");
+                if inline || (remote_images && remote) {
                     Some(Cow::Borrowed(value))
                 } else {
                     flag.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -148,7 +155,7 @@ mod tests {
     use super::*;
 
     fn clean(s: &str) -> String {
-        sanitize_html(s).html
+        sanitize_html(s, false).html
     }
 
     #[test]
@@ -178,16 +185,31 @@ mod tests {
     fn blocks_remote_images_and_keeps_inline_ones() {
         let r = sanitize_html(
             r#"<img src="https://track.example/p.gif"><img src="data:image/png;base64,AAAA">"#,
+            false,
         );
         assert!(r.blocked_remote);
         assert!(!r.html.contains("track.example"));
         assert!(r.html.contains("data:image/png;base64,AAAA"));
 
-        let r = sanitize_html(r#"<img src="data:image/svg+xml;base64,PHN2Zz4=">"#);
+        let r = sanitize_html(r#"<img src="data:image/svg+xml;base64,PHN2Zz4=">"#, false);
         assert!(!r.html.contains("svg"));
 
-        let r = sanitize_html("<p>no images</p>");
+        let r = sanitize_html("<p>no images</p>", false);
         assert!(!r.blocked_remote);
+    }
+
+    #[test]
+    fn remote_images_load_when_allowed_but_nothing_else_does() {
+        let input = r#"<img src="https://cdn.example/logo.png"><img src="javascript:alert(1)">
+            <img src="ftp://x/y.png"><script>alert(1)</script>
+            <div style="background:url(https://track.example/x)">a</div>
+            <iframe src="https://evil"></iframe><a href="https://ok.example">y</a>"#;
+        let r = sanitize_html(input, true);
+        assert!(r.html.contains(r#"src="https://cdn.example/logo.png""#));
+        for bad in ["javascript", "ftp:", "script", "track.example", "iframe"] {
+            assert!(!r.html.contains(bad), "{bad} survived: {}", r.html);
+        }
+        assert!(r.html.contains("https://ok.example"));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use mail_parser::{MessageParser, MimeHeaders, PartType};
 use ps_core::{Address, AttachmentInfo};
 
-use crate::sanitize::sanitize_html;
+use crate::sanitize::{sanitize_html, CleanHtml};
 
 /// Longest plain text body kept in the database. The raw file keeps the rest.
 const MAX_TEXT: usize = 200_000;
@@ -131,6 +131,21 @@ pub fn snippet(text: &str) -> String {
     out
 }
 
+/// The HTML body of a raw message, sanitized for viewing. `None` when the
+/// message has no real HTML part. Used when the user asks to see remote
+/// pictures, which the stored copy never keeps.
+pub fn view_html(raw: &[u8], remote_images: bool) -> Option<CleanHtml> {
+    let msg = MessageParser::default().parse(raw)?;
+    if !msg
+        .html_bodies()
+        .any(|p| matches!(p.body, PartType::Html(_)))
+    {
+        return None;
+    }
+    let h = msg.body_html(0)?;
+    Some(sanitize_html(truncate(&h, MAX_TEXT * 5), remote_images))
+}
+
 /// Parses a raw message. Never fails: a message the parser cannot read
 /// still gets stored with what could be read, so sync never stalls on it.
 pub fn parse(raw: &[u8]) -> Parsed {
@@ -169,7 +184,7 @@ pub fn parse(raw: &[u8]) -> Parsed {
     let (body_html, blocked_remote) = if has_html {
         match msg.body_html(0) {
             Some(h) => {
-                let clean = sanitize_html(truncate(&h, MAX_TEXT * 5));
+                let clean = sanitize_html(truncate(&h, MAX_TEXT * 5), false);
                 (Some(clean.html), clean.blocked_remote)
             }
             None => (None, false),
@@ -231,6 +246,27 @@ pub fn parse(raw: &[u8]) -> Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_html_reloads_remote_pictures_on_request() {
+        let raw = concat!(
+            "From: a@b.co\r\n",
+            "Subject: Hi\r\n",
+            "Content-Type: text/html\r\n",
+            "\r\n",
+            "<p>Hi<img src=\"https://cdn.example/l.png\"></p>"
+        )
+        .as_bytes();
+        let off = view_html(raw, false).unwrap();
+        assert!(off.blocked_remote);
+        assert!(!off.html.contains("cdn.example"));
+        let on = view_html(raw, true).unwrap();
+        assert!(!on.blocked_remote);
+        assert!(on.html.contains("https://cdn.example/l.png"));
+
+        let text = "From: a@b.co\r\nSubject: Hi\r\n\r\nplain".as_bytes();
+        assert!(view_html(text, true).is_none());
+    }
 
     const PLAIN: &str = "From: \"Tan Mei Ling\" <MeiLing@Customer.sg>\r\n\
 To: sales@example.com\r\n\

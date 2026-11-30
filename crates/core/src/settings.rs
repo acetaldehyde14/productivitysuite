@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{AiSettings, Error, Result};
+use crate::{default_ignore_rules, AiSettings, Error, IgnoreRule, IgnoreRules, Result};
 
 /// User settings that the UI edits. Stored as one JSON row in SQLite.
 ///
@@ -20,6 +20,7 @@ pub struct Settings {
     pub ai: AiSettings,
     /// Local hour (0 to 23) when the daily digest is built.
     pub digest_hour: u8,
+    pub mail: MailSettings,
 }
 
 impl Default for Settings {
@@ -31,6 +32,30 @@ impl Default for Settings {
             local_only: false,
             ai: AiSettings::default(),
             digest_hour: 8,
+            mail: MailSettings::default(),
+        }
+    }
+}
+
+/// How mail is shown, and which mail is filed away without AI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MailSettings {
+    /// Load pictures from the internet in mail. Off by default: a remote
+    /// picture tells the sender when and where the mail was opened.
+    pub remote_images: bool,
+    /// Open links in mail in the default browser.
+    pub open_links: bool,
+    /// Mail matching one of these is marked done and never sent to the AI.
+    pub ignore_rules: Vec<IgnoreRule>,
+}
+
+impl Default for MailSettings {
+    fn default() -> Self {
+        Self {
+            remote_images: false,
+            open_links: true,
+            ignore_rules: default_ignore_rules(),
         }
     }
 }
@@ -80,6 +105,7 @@ impl Settings {
             ));
         }
         self.ai.validate()?;
+        IgnoreRules::new(&self.mail.ignore_rules)?;
         if self.local_only && self.ai.provider.is_cloud() {
             return Err(Error::Invalid(
                 "local only mode is on, so pick a local AI provider or turn it off".into(),

@@ -276,18 +276,21 @@ pub enum Category {
     Support,
     Supplier,
     Newsletter,
+    /// Promotions, ads, sales offers and cold outreach.
+    Marketing,
     Personal,
     Other,
 }
 
 impl Category {
-    pub const ALL: [Category; 8] = [
+    pub const ALL: [Category; 9] = [
         Category::QuoteRequest,
         Category::Order,
         Category::Invoice,
         Category::Support,
         Category::Supplier,
         Category::Newsletter,
+        Category::Marketing,
         Category::Personal,
         Category::Other,
     ];
@@ -300,6 +303,7 @@ impl Category {
             Category::Support => "support",
             Category::Supplier => "supplier",
             Category::Newsletter => "newsletter",
+            Category::Marketing => "marketing",
             Category::Personal => "personal",
             Category::Other => "other",
         }

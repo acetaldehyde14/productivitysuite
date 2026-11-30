@@ -142,6 +142,32 @@ async getMessage(id: string) : Promise<Result<MessageDetail, CmdError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * The HTML body to show. Remote pictures load when the user turned them
+ * on in Settings, or asked for them on this message with `show_remote`.
+ * They are read again from the raw `.eml`, because the stored copy never
+ * keeps them. Scripts are never kept. `None` for plain text mail.
+ */
+async messageHtml(id: string, showRemote: boolean) : Promise<Result<MessageHtml | null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("message_html", { id, showRemote }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Opens a link from a mail in the default browser or mail app. Only
+ * http, https and mailto links, and only when links are turned on.
+ */
+async openMailLink(url: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_mail_link", { url }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async mailCounts() : Promise<Result<MailCounts, CmdError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("mail_counts") };
@@ -700,7 +726,11 @@ export type BusinessCounts = { customers: number; products: number; outOfStock: 
 /**
  * What the AI thinks a message is about.
  */
-export type Category = "quoteRequest" | "order" | "invoice" | "support" | "supplier" | "newsletter" | "personal" | "other"
+export type Category = "quoteRequest" | "order" | "invoice" | "support" | "supplier" | "newsletter" | 
+/**
+ * Promotions, ads, sales offers and cold outreach.
+ */
+"marketing" | "personal" | "other"
 /**
  * Error shape the UI receives.
  */
@@ -823,6 +853,19 @@ rateBp: number;
  * GST registration number, printed on tax invoices.
  */
 registrationNo: string }
+export type IgnoreRule = { 
+/**
+ * Shown in the app, such as "OCBC transfer notices".
+ */
+name: string; enabled: boolean; 
+/**
+ * Matched against `Name <address>`. Empty matches any sender.
+ */
+from: string; 
+/**
+ * Matched against the subject. Empty matches any subject.
+ */
+subject: string }
 export type ImportPreview = { fileName: string; sheets: SheetPreview[]; 
 /**
  * Set when the AI could not be asked, with the reason.
@@ -893,6 +936,23 @@ smtpUsername: string;
 acceptAnyCertName: boolean }
 export type MailCounts = { inbox: number; unread: number; needsReply: number; untriaged: number }
 /**
+ * How mail is shown, and which mail is filed away without AI.
+ */
+export type MailSettings = { 
+/**
+ * Load pictures from the internet in mail. Off by default: a remote
+ * picture tells the sender when and where the mail was opened.
+ */
+remoteImages: boolean; 
+/**
+ * Open links in mail in the default browser.
+ */
+openLinks: boolean; 
+/**
+ * Mail matching one of these is marked done and never sent to the AI.
+ */
+ignoreRules: IgnoreRule[] }
+/**
  * Which messages a list shows.
  */
 export type MailView = 
@@ -932,6 +992,14 @@ date: number; seen: boolean; answered: boolean; flagged: boolean; handled: boole
  * Sanitized HTML, or none for plain text mail.
  */
 bodyHtml: string | null; attachments: AttachmentInfo[] }
+/**
+ * A message's HTML for the reader.
+ */
+export type MessageHtml = { html: string; 
+/**
+ * True when remote pictures were left out.
+ */
+blockedRemote: boolean }
 export type MessageQuery = { view: MailView; category: Category | null; 
 /**
  * Matches sender, subject and body text.
@@ -1133,7 +1201,7 @@ localOnly: boolean; ai: AiSettings;
 /**
  * Local hour (0 to 23) when the daily digest is built.
  */
-digestHour: number }
+digestHour: number; mail: MailSettings }
 /**
  * What one sheet holds.
  */

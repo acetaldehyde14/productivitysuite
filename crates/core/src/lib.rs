@@ -13,6 +13,7 @@ pub mod money;
 pub mod paths;
 pub mod pricing;
 pub mod reply;
+pub mod rules;
 pub mod settings;
 
 pub use ai::{AiProvider, AiSettings};
@@ -23,4 +24,5 @@ pub use paths::AppPaths;
 pub use reply::{
     AnswerFact, DraftStatus, FileHint, Lookup, LookupKind, ProductFact, QuestionStatus,
 };
-pub use settings::{GstSettings, Settings};
+pub use rules::{default_ignore_rules, IgnoreRule, IgnoreRules};
+pub use settings::{GstSettings, MailSettings, Settings};

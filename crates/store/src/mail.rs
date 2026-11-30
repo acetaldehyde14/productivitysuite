@@ -1,6 +1,8 @@
 //! Mail accounts, synced messages, AI triage results and digests.
 
-use ps_core::{Address, AttachmentInfo, Category, Error, MailAccount, Protocol, Result, Security};
+use ps_core::{
+    Address, AttachmentInfo, Category, Error, IgnoreRules, MailAccount, Protocol, Result, Security,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use sqlx::{QueryBuilder, Sqlite};
@@ -673,6 +675,66 @@ impl Db {
         Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
+    /// The SHA-256 of a message's raw `.eml` file in the mail store.
+    pub async fn raw_hash(&self, id: &str) -> Result<String> {
+        let row: Option<(String,)> = sqlx::query_as("SELECT raw_sha256 FROM messages WHERE id = ?")
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(db_err)?;
+        row.map(|(h,)| h)
+            .ok_or_else(|| Error::NotFound(format!("message {id}")))
+    }
+
+    /// Files away untriaged mail that matches an ignore rule, newest first,
+    /// up to `limit`. Each match gets a triage row naming the rule and is
+    /// marked done, in one transaction. No AI is involved, and the mail
+    /// server is not touched. Returns how many were filed.
+    pub async fn apply_ignore_rules(&self, rules: &IgnoreRules, limit: u32) -> Result<u32> {
+        if rules.is_empty() {
+            return Ok(0);
+        }
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT m.id, m.from_name, m.from_addr, m.subject
+             FROM messages m LEFT JOIN triage t ON t.message_id = m.id
+             WHERE t.message_id IS NULL AND m.handled_at IS NULL
+             ORDER BY COALESCE(m.sent_at, m.received_at) DESC LIMIT ?",
+        )
+        .bind(limit as i64)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        let mut filed = 0;
+        for (id, from_name, from_addr, subject) in rows {
+            let Some(rule) = rules.matching(&from_name, &from_addr, &subject) else {
+                continue;
+            };
+            let now = now_ms();
+            let mut tx = self.pool().begin().await.map_err(db_err)?;
+            sqlx::query(
+                "INSERT INTO triage (message_id, category, priority, needs_reply, summary, model, created_at)
+                 VALUES (?, ?, 3, 0, ?, 'rule', ?)
+                 ON CONFLICT (message_id) DO NOTHING",
+            )
+            .bind(&id)
+            .bind(Category::Other.as_str())
+            .bind(format!("Filed away by the rule \"{rule}\"."))
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            sqlx::query("UPDATE messages SET handled_at = ? WHERE id = ? AND handled_at IS NULL")
+                .bind(now)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            tx.commit().await.map_err(db_err)?;
+            filed += 1;
+        }
+        Ok(filed)
+    }
+
     /// Saves or replaces the triage for a message.
     pub async fn save_triage(&self, message_id: &str, t: &Triage) -> Result<()> {
         sqlx::query(
@@ -834,6 +896,59 @@ pub(crate) mod tests {
         let db = Db::open_in_memory().await.unwrap();
         let a = db.save_account(&account()).await.unwrap();
         (db, a.id)
+    }
+
+    #[tokio::test]
+    async fn ignore_rules_file_away_matching_mail() {
+        let (db, acc) = setup().await;
+        let mut bank = new_message(&acc, 1, "Funds Transfer Successful");
+        bank.from = Address {
+            name: "OCBC Bank".into(),
+            addr: "notifications@ocbc.com".into(),
+        };
+        bank.raw_sha256 = "bank".into();
+        let bank = db.insert_message(&bank).await.unwrap().unwrap();
+        let customer = db
+            .insert_message(&new_message(&acc, 2, "Quote please"))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let rules = IgnoreRules::new(&ps_core::default_ignore_rules()).unwrap();
+        assert_eq!(db.apply_ignore_rules(&rules, 100).await.unwrap(), 1);
+
+        let b = db.message(&bank).await.unwrap().summary;
+        assert!(b.handled);
+        let t = b.triage.unwrap();
+        assert_eq!(t.model, "rule");
+        assert!(!t.needs_reply);
+        assert!(t.summary.contains("OCBC transfer"));
+
+        let c = db.message(&customer).await.unwrap().summary;
+        assert!(!c.handled);
+        assert!(c.triage.is_none());
+        // The customer mail still waits for the AI.
+        assert_eq!(db.untriaged(10).await.unwrap(), vec![customer]);
+        // Running again files nothing new.
+        assert_eq!(db.apply_ignore_rules(&rules, 100).await.unwrap(), 0);
+        assert_eq!(
+            db.apply_ignore_rules(&IgnoreRules::default(), 100)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn raw_hash_of_a_message() {
+        let (db, acc) = setup().await;
+        let id = db
+            .insert_message(&new_message(&acc, 3, "x"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(db.raw_hash(&id).await.unwrap(), "hash3");
+        assert!(matches!(db.raw_hash("nope").await, Err(Error::NotFound(_))));
     }
 
     #[tokio::test]
