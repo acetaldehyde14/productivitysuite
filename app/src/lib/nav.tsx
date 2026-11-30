@@ -1,12 +1,24 @@
 import { createContext, useContext } from "react";
 
-export type Page = "today" | "inbox" | "needsReply" | "done" | "review" | "inventory" | "customers" | "settings" | "system";
+export type Page =
+  | "today"
+  | "inbox"
+  | "needsReply"
+  | "done"
+  | "review"
+  | "inventory"
+  | "customers"
+  | "files"
+  | "import"
+  | "settings"
+  | "system";
 
 export type Nav = {
   page: Page;
-  /** Message open in the reader, if any. */
-  messageId: string | null;
-  go: (page: Page, messageId?: string | null) => void;
+  /** The open item on that page: a message, product or customer id. */
+  selectedId: string | null;
+  go: (page: Page, selectedId?: string | null) => void;
+  select: (id: string | null) => void;
   openPalette: () => void;
 };
 

@@ -16,6 +16,8 @@ listen<string>("data-changed", (e) => {
   const keys: Record<string, string[][]> = {
     mail: [["messages"], ["message"], ["counts"], ["accounts"]],
     digest: [["digest"]],
+    business: [["products"], ["product"], ["customers"], ["customer"], ["businessCounts"], ["tiers"], ["rules"], ["categories"], ["price"], ["search"]],
+    index: [["indexRoots"], ["documents"], ["search"]],
   };
   for (const key of keys[e.payload] ?? [[]]) queryClient.invalidateQueries({ queryKey: key });
 }).catch(() => {

@@ -1,8 +1,9 @@
 //! Background wiring: job handlers, inbox watchers and timers.
 //!
-//! Two workers share the job queue. The mail worker syncs; the AI worker
-//! sorts mail and builds digests. A slow model therefore never delays new
-//! mail showing up.
+//! Three workers share the job queue. The mail worker syncs; the AI worker
+//! sorts mail and builds digests; the index worker reads files in the
+//! folders the user picked. A slow model or a big folder therefore never
+//! delays new mail showing up.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,7 @@ pub const SYNC: &str = "mail.sync";
 pub const TRIAGE: &str = "ai.triage_pending";
 pub const DIGEST: &str = "digest.build";
 pub const PING: &str = "system.ping";
+pub const INDEX: &str = "index.scan";
 
 /// Timed sync for every account, also covering servers without IDLE.
 const SYNC_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -43,6 +45,8 @@ pub struct Ctx {
     pub jobs: JobQueue,
     pub vault: Arc<dyn Vault>,
     pub mail_dir: std::path::PathBuf,
+    /// Turns text into vectors for search. Runs on this laptop.
+    pub embedder: Arc<dyn ps_index::Embedder>,
 }
 
 /// Builds the AI provider from saved settings and the keychain. `None`
@@ -171,6 +175,47 @@ pub fn mail_worker(ctx: &Ctx) -> Worker {
         .exclusive()
 }
 
+async fn run_index(ctx: Ctx, job: Job) -> std::result::Result<(), String> {
+    let root_id = job.payload["rootId"]
+        .as_str()
+        .ok_or_else(|| "job has no rootId".to_string())?;
+    let root = match ctx.db.index_root(root_id).await {
+        Ok(r) => r,
+        // Removed since the job was queued.
+        Err(ps_core::Error::NotFound(_)) => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let result = ps_index::scan_root(&ctx.db, &root, ctx.embedder.clone()).await;
+    emit(&ctx.app, "index");
+    match result {
+        Ok(r) => {
+            tracing::info!(folder = %root.path, added = r.added, updated = r.updated, removed = r.removed, failed = r.failed, "folder indexed");
+            Ok(())
+        }
+        // A missing folder is shown on the Files page. Retrying will not help
+        // until the user plugs the drive back in, and the timer rescans.
+        Err(ps_core::Error::NotFound(_)) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Queues a scan of every indexed folder.
+pub async fn index_all(db: &Db, jobs: &JobQueue) -> Result<usize> {
+    let roots = db.index_roots().await?;
+    for r in &roots {
+        jobs.enqueue_unique(INDEX, json!({ "rootId": r.id }))
+            .await?;
+    }
+    Ok(roots.len())
+}
+
+pub fn index_worker(ctx: &Ctx) -> Worker {
+    let c = ctx.clone();
+    Worker::new(ctx.jobs.clone())
+        .on(INDEX, move |job| run_index(c.clone(), job))
+        .exclusive()
+}
+
 pub fn ai_worker(ctx: &Ctx) -> Worker {
     let c1 = ctx.clone();
     let c2 = ctx.clone();
@@ -250,6 +295,9 @@ pub fn start_background(ctx: Ctx, watchers: Arc<Watchers>, mut shutdown: watch::
         if let Err(e) = ctx.jobs.enqueue_unique(TRIAGE, json!({})).await {
             tracing::warn!(error = %e, "could not queue triage");
         }
+        if let Err(e) = index_all(&ctx.db, &ctx.jobs).await {
+            tracing::warn!(error = %e, "could not queue folder scans");
+        }
 
         let mut tick = tokio::time::interval(SYNC_EVERY);
         loop {
@@ -257,6 +305,9 @@ pub fn start_background(ctx: Ctx, watchers: Arc<Watchers>, mut shutdown: watch::
                 _ = tick.tick() => {
                     if let Err(e) = sync_all(&ctx.db, &ctx.jobs).await {
                         tracing::warn!(error = %e, "timed sync failed to queue");
+                    }
+                    if let Err(e) = index_all(&ctx.db, &ctx.jobs).await {
+                        tracing::warn!(error = %e, "timed folder scan failed to queue");
                     }
                     let week_ago = ps_store::now_ms() - 7 * 24 * 3600 * 1000;
                     if let Err(e) = ctx.jobs.prune_finished(week_ago).await {

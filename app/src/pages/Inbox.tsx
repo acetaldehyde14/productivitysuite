@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, ArchiveRestore, ImageOff, Inbox as InboxIcon, Paperclip, RefreshCw, Sparkles, Undo2 } from "lucide-react";
+import { Archive, ArchiveRestore, Building2, ImageOff, Inbox as InboxIcon, Paperclip, RefreshCw, Sparkles, Tag, Undo2, UserPlus } from "lucide-react";
 import { api, unwrap, type Category, type MailView, type MessageSummary } from "../api";
 import { MailFrame } from "../components/MailFrame";
 import { Avatar, Button, CategoryTag, cx, Empty, Kbd, Notice, PriorityTag, Spinner, TopBar } from "../components/ui";
 import { CATEGORY, fullDate, senderName, shortDate } from "../lib/format";
 import { useNav } from "../lib/nav";
+import { newCustomerFrom } from "./Customers";
 
 const TITLES: Record<MailView, string> = { inbox: "Inbox", needsReply: "Needs reply", done: "Done" };
 
@@ -235,6 +236,7 @@ function Reader({ id, onToggleDone }: { id: string; onToggleDone: (m: MessageSum
             </div>
             <div className="shrink-0 text-xs text-muted">{fullDate(m.date)}</div>
           </div>
+          <SenderCustomer from={m.from} />
 
           {t ? (
             <div className="mt-5 rounded-lg border border-line bg-sunken px-4 py-3">
@@ -289,5 +291,37 @@ function Reader({ id, onToggleDone }: { id: string; onToggleDone: (m: MessageSum
         </div>
       )}
     </div>
+  );
+}
+
+/** Shows which customer a sender belongs to, or offers to add them. */
+function SenderCustomer({ from }: { from: { name: string; addr: string } }) {
+  const nav = useNav();
+  const c = useQuery({ queryKey: ["sender", from.addr], queryFn: () => unwrap(api.customerForEmail(from.addr)) });
+  if (!c.isSuccess) return null;
+  if (!c.data)
+    return (
+      <button
+        onClick={() => newCustomerFrom(nav.go, from)}
+        className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-dashed border-line px-2 py-1 text-xs text-muted hover:border-accent hover:text-accent"
+      >
+        <UserPlus size={12} /> Not a known customer. Add them
+      </button>
+    );
+  const k = c.data;
+  return (
+    <button
+      onClick={() => nav.go("customers", k.id)}
+      className="mt-3 inline-flex items-center gap-2 rounded-md border border-line bg-sunken px-2 py-1 text-xs hover:border-accent"
+    >
+      <Building2 size={12} className="text-accent" />
+      <span className="font-medium">{k.company || k.name}</span>
+      {k.tierName && (
+        <span className="inline-flex items-center gap-1 text-accent">
+          <Tag size={10} /> {k.tierName}
+        </span>
+      )}
+      <span className="text-muted">{k.paymentTermsDays} day terms</span>
+    </button>
   );
 }

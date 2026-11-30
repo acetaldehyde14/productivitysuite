@@ -3,9 +3,16 @@
 //! Secrets only ever go in: there is no command that returns a stored
 //! password or API key to the UI.
 
-use ps_core::{AiSettings, MailAccount, Settings};
+use ps_core::import::{SheetKind, SheetMapping};
+use ps_core::pricing::PriceQuote;
+use ps_core::{
+    AiSettings, Customer, MailAccount, PriceRule, PriceTier, Product, Settings, StockLevel,
+};
+use ps_index::FileHit;
 use ps_store::{
-    Actor, AuditEntry, Digest, Job, MailCounts, MessageDetail, MessageQuery, MessageSummary, Triage,
+    Actor, AuditEntry, BusinessCounts, CustomerRow, Digest, DocumentInfo, ImportReport, IndexRoot,
+    Job, MailCounts, MessageDetail, MessageQuery, MessageSummary, ProductQuery, ProductRow,
+    StockMovement, Triage,
 };
 use ps_vault::SecretString;
 use serde::Serialize;
@@ -386,6 +393,531 @@ pub async fn test_ai(state: State<'_, AppState>) -> CmdResult<String> {
         p.model(),
         reply.trim().chars().take(60).collect::<String>()
     ))
+}
+
+// ---- customers, products, stock and prices ----
+//
+// The UI changes business data only through these commands, and each
+// change is audited in the store. Prices are worked out in Rust.
+
+fn changed(state: &AppState) {
+    services::emit(&state.ctx.app, "business");
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn business_counts(state: State<'_, AppState>) -> CmdResult<BusinessCounts> {
+    Ok(state.db.business_counts().await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_customers(
+    state: State<'_, AppState>,
+    search: Option<String>,
+) -> CmdResult<Vec<CustomerRow>> {
+    Ok(state.db.customers(search.as_deref(), 2000).await?)
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomerDetail {
+    pub row: CustomerRow,
+    /// Recent mail from this customer's address or domains.
+    pub messages: Vec<MessageSummary>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_customer(state: State<'_, AppState>, id: String) -> CmdResult<CustomerDetail> {
+    Ok(CustomerDetail {
+        row: state.db.customer(&id).await?,
+        messages: state.db.customer_messages(&id, 20).await?,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_customer(state: State<'_, AppState>, customer: Customer) -> CmdResult<Customer> {
+    let c = state.db.save_customer(&customer).await?;
+    changed(&state);
+    Ok(c)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_customer(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.db.delete_customer(&id).await?;
+    changed(&state);
+    Ok(())
+}
+
+/// The customer a sender belongs to, for the mail reader.
+#[tauri::command]
+#[specta::specta]
+pub async fn customer_for_email(
+    state: State<'_, AppState>,
+    address: String,
+) -> CmdResult<Option<CustomerRow>> {
+    Ok(state.db.customer_for_address(&address).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_products(
+    state: State<'_, AppState>,
+    query: ProductQuery,
+) -> CmdResult<Vec<ProductRow>> {
+    Ok(state.db.products(&query).await?)
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductDetail {
+    pub row: ProductRow,
+    pub stock: Vec<StockLevel>,
+    pub movements: Vec<StockMovement>,
+    /// Rules that can apply: the product's own, its category's, and
+    /// those for every product.
+    pub rules: Vec<PriceRule>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_product(state: State<'_, AppState>, id: String) -> CmdResult<ProductDetail> {
+    Ok(ProductDetail {
+        row: state.db.product(&id).await?,
+        stock: state.db.stock_levels(&id).await?,
+        movements: state.db.stock_movements(&id, 30).await?,
+        rules: state.db.price_rules(Some(&id)).await?,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_product(state: State<'_, AppState>, product: Product) -> CmdResult<Product> {
+    let p = state.db.save_product(&product).await?;
+    changed(&state);
+    Ok(p)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_product(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.db.delete_product(&id).await?;
+    changed(&state);
+    Ok(())
+}
+
+/// Sets the counted stock at one location. Returns the change.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_stock(
+    state: State<'_, AppState>,
+    product_id: String,
+    location: String,
+    on_hand: u32,
+    note: Option<String>,
+) -> CmdResult<f64> {
+    let change = state
+        .db
+        .set_stock(&product_id, &location, on_hand as i64, note.as_deref())
+        .await?;
+    changed(&state);
+    Ok(change as f64)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_categories(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
+    Ok(state.db.categories().await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_tiers(state: State<'_, AppState>) -> CmdResult<Vec<PriceTier>> {
+    Ok(state.db.tiers().await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_tier(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+) -> CmdResult<PriceTier> {
+    let t = state.db.save_tier(id.as_deref(), &name).await?;
+    changed(&state);
+    Ok(t)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_tier(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.db.delete_tier(&id).await?;
+    changed(&state);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_price_rules(state: State<'_, AppState>) -> CmdResult<Vec<PriceRule>> {
+    Ok(state.db.price_rules(None).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_price_rule(state: State<'_, AppState>, rule: PriceRule) -> CmdResult<PriceRule> {
+    let r = state.db.save_price_rule(&rule).await?;
+    changed(&state);
+    Ok(r)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_price_rule(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.db.delete_price_rule(&id).await?;
+    changed(&state);
+    Ok(())
+}
+
+/// What a customer pays for `qty` units today, and which rule set it.
+#[tauri::command]
+#[specta::specta]
+pub async fn price_check(
+    state: State<'_, AppState>,
+    product_id: String,
+    customer_id: Option<String>,
+    qty: u32,
+) -> CmdResult<PriceQuote> {
+    Ok(state
+        .db
+        .price(
+            &product_id,
+            customer_id.as_deref(),
+            qty as i64,
+            ps_store::now_ms(),
+        )
+        .await?)
+}
+
+// ---- spreadsheet import ----
+
+/// Where a sheet's suggested mapping came from.
+#[derive(Debug, Clone, Copy, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MappingSource {
+    /// Confirmed by the user on an earlier import of this layout.
+    Saved,
+    Ai,
+    /// Matched from header names, because AI is off or its answer was unusable.
+    Guess,
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetPreview {
+    pub name: String,
+    pub header_row: u32,
+    pub headers: Vec<String>,
+    pub sample_rows: Vec<Vec<String>>,
+    pub row_count: u32,
+    pub mapping: SheetMapping,
+    pub source: MappingSource,
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreview {
+    pub file_name: String,
+    pub sheets: Vec<SheetPreview>,
+    /// Set when the AI could not be asked, with the reason.
+    pub ai_note: Option<String>,
+}
+
+fn spreadsheet_path(path: &str) -> CmdResult<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(path);
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if !p.is_absolute() || !p.is_file() || !ps_index::sheet::is_spreadsheet(&ext) {
+        return Err(
+            ps_core::Error::Invalid("pick an Excel, OpenDocument or CSV file".into()).into(),
+        );
+    }
+    Ok(p)
+}
+
+fn file_name(p: &std::path::Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+async fn read_sheets(p: std::path::PathBuf) -> CmdResult<Vec<ps_index::SheetData>> {
+    tauri::async_runtime::spawn_blocking(move || ps_index::read_workbook(&p))
+        .await
+        .map_err(|e| CmdError {
+            kind: "io".into(),
+            message: format!("reading the file failed: {e}"),
+        })?
+        .map_err(CmdError::from)
+}
+
+/// Reads a spreadsheet the user picked and suggests a mapping per sheet:
+/// the saved one for a known layout, else the AI's, else a guess.
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_import(state: State<'_, AppState>, path: String) -> CmdResult<ImportPreview> {
+    let p = spreadsheet_path(&path)?;
+    let sheets = read_sheets(p.clone()).await?;
+    if sheets.is_empty() {
+        return Err(ps_core::Error::Invalid("the file has no sheets with data".into()).into());
+    }
+
+    let mut mappings: Vec<Option<(SheetMapping, MappingSource)>> = Vec::new();
+    for s in &sheets {
+        let saved = state.db.saved_mapping(&s.fingerprint()).await?;
+        mappings.push(
+            saved
+                .filter(|m| m.columns.len() == s.headers.len())
+                .map(|m| (m, MappingSource::Saved)),
+        );
+    }
+
+    let mut ai_note = None;
+    let unmapped: Vec<usize> = (0..sheets.len())
+        .filter(|i| mappings[*i].is_none())
+        .collect();
+    if !unmapped.is_empty() {
+        match services::provider(&state.db, &state.vault).await {
+            Ok(Some(p)) => {
+                let samples: Vec<ps_agent::mapping::SheetSample> = unmapped
+                    .iter()
+                    .map(|i| ps_agent::mapping::SheetSample {
+                        name: &sheets[*i].name,
+                        headers: &sheets[*i].headers,
+                        rows: &sheets[*i].rows,
+                    })
+                    .collect();
+                match ps_agent::mapping::suggest(p.as_ref(), &samples).await {
+                    Ok(out) => {
+                        for (i, (m, from_ai)) in unmapped.iter().zip(out) {
+                            let src = if from_ai {
+                                MappingSource::Ai
+                            } else {
+                                MappingSource::Guess
+                            };
+                            mappings[*i] = Some((m, src));
+                        }
+                    }
+                    Err(e) => ai_note = Some(format!("The AI could not map the sheets: {e}")),
+                }
+            }
+            Ok(None) => ai_note = Some("AI is off, so columns were matched by their names.".into()),
+            Err(e) => ai_note = Some(format!("The AI is not available: {e}")),
+        }
+    }
+
+    let sheets = sheets
+        .into_iter()
+        .zip(mappings)
+        .map(|(s, m)| {
+            let (mapping, source) = m.unwrap_or_else(|| {
+                (
+                    ps_core::import::guess_mapping(&s.name, &s.headers),
+                    MappingSource::Guess,
+                )
+            });
+            SheetPreview {
+                row_count: s
+                    .rows
+                    .iter()
+                    .filter(|r| r.iter().any(|c| !c.is_empty()))
+                    .count() as u32,
+                sample_rows: s.rows.iter().take(8).cloned().collect(),
+                name: s.name,
+                header_row: s.header_row,
+                headers: s.headers,
+                mapping,
+                source,
+            }
+        })
+        .collect();
+    Ok(ImportPreview {
+        file_name: file_name(&p),
+        sheets,
+        ai_note,
+    })
+}
+
+/// Imports every row with the mappings the user confirmed, in one
+/// transaction. Saves the mappings so the next import of the same layout
+/// needs no AI call.
+#[tauri::command]
+#[specta::specta]
+pub async fn run_import(
+    state: State<'_, AppState>,
+    path: String,
+    mappings: Vec<SheetMapping>,
+) -> CmdResult<ImportReport> {
+    let p = spreadsheet_path(&path)?;
+    let name = file_name(&p);
+    let sheets = read_sheets(p).await?;
+    let gst_rate = state.db.settings().await?.gst.rate_bp;
+    let mut batches = Vec::new();
+    let mut problems = Vec::new();
+    let mut to_save = Vec::new();
+    for m in mappings.iter().filter(|m| m.kind != SheetKind::Skip) {
+        let sheet = sheets.iter().find(|s| s.name == m.sheet).ok_or_else(|| {
+            ps_core::Error::Invalid(format!("the file has no sheet called {}", m.sheet))
+        })?;
+        if m.columns.len() != sheet.headers.len() {
+            return Err(ps_core::Error::Invalid(format!(
+                "sheet {} changed since the preview. Open it again.",
+                m.sheet
+            ))
+            .into());
+        }
+        let parsed = ps_core::import::parse_rows(m, &sheet.rows, sheet.first_row, gst_rate)?;
+        problems.extend(parsed.problems);
+        batches.push(ps_store::SheetRecords {
+            sheet: m.sheet.clone(),
+            records: parsed.records,
+        });
+        to_save.push((sheet.fingerprint(), m.validated()?));
+    }
+    // Skipped sheets are remembered too, so they stay skipped.
+    for m in mappings.iter().filter(|m| m.kind == SheetKind::Skip) {
+        if let Some(s) = sheets.iter().find(|s| s.name == m.sheet) {
+            to_save.push((s.fingerprint(), m.clone()));
+        }
+    }
+    let mut report = state.db.apply_import(&name, batches).await?;
+    for (fp, m) in to_save {
+        state.db.save_mapping(&fp, &name, &m).await?;
+    }
+    problems.append(&mut report.problems);
+    problems.sort_by(|a, b| a.sheet.cmp(&b.sheet).then(a.row.cmp(&b.row)));
+    report.problems = problems;
+    changed(&state);
+    Ok(report)
+}
+
+// ---- indexed folders and search ----
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_index_roots(state: State<'_, AppState>) -> CmdResult<Vec<IndexRoot>> {
+    Ok(state.db.index_roots().await?)
+}
+
+/// Adds a folder the user picked and starts indexing it.
+#[tauri::command]
+#[specta::specta]
+pub async fn add_index_root(state: State<'_, AppState>, path: String) -> CmdResult<String> {
+    let p = std::path::PathBuf::from(&path);
+    let canonical = tauri::async_runtime::spawn_blocking(move || {
+        if !p.is_absolute() {
+            return Err(ps_core::Error::Invalid("pick a folder".into()));
+        }
+        let c = p.canonicalize()?;
+        if !c.is_dir() {
+            return Err(ps_core::Error::Invalid("pick a folder, not a file".into()));
+        }
+        Ok(c)
+    })
+    .await
+    .map_err(|e| CmdError {
+        kind: "io".into(),
+        message: format!("checking the folder failed: {e}"),
+    })??;
+    let mut shown = canonical.display().to_string();
+    // Windows canonical paths start with \\?\, which people do not expect.
+    if let Some(rest) = shown.strip_prefix(r"\\?\") {
+        shown = rest.to_string();
+    }
+    let id = state.db.add_index_root(&shown).await?;
+    state
+        .jobs
+        .enqueue_unique(services::INDEX, serde_json::json!({ "rootId": id }))
+        .await?;
+    services::emit(&state.ctx.app, "index");
+    Ok(id)
+}
+
+/// Stops indexing a folder. Files on disk are not touched.
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_index_root(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.db.remove_index_root(&id).await?;
+    services::emit(&state.ctx.app, "index");
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn rescan_index(state: State<'_, AppState>) -> CmdResult<u32> {
+    Ok(services::index_all(&state.db, &state.jobs).await? as u32)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_documents(
+    state: State<'_, AppState>,
+    root_id: String,
+) -> CmdResult<Vec<DocumentInfo>> {
+    Ok(state.db.documents(&root_id, 2000).await?)
+}
+
+/// Opens an indexed file in its default app. Files are reached by id, so
+/// only files the index found in the user's folders can be opened.
+#[tauri::command]
+#[specta::specta]
+pub async fn open_document(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = state.db.document_path(&id).await?;
+    state
+        .ctx
+        .app
+        .opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|e| CmdError {
+            kind: "io".into(),
+            message: format!("could not open the file: {e}"),
+        })
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    pub products: Vec<ProductRow>,
+    pub customers: Vec<CustomerRow>,
+    pub files: Vec<FileHit>,
+}
+
+/// One search box over products, customers and indexed files.
+#[tauri::command]
+#[specta::specta]
+pub async fn search_all(
+    state: State<'_, AppState>,
+    text: String,
+    limit: u32,
+) -> CmdResult<SearchResults> {
+    let limit = limit.clamp(1, 50) as usize;
+    let e = state.ctx.embedder.as_ref();
+    let (products, files) = tokio::join!(
+        ps_index::search_products(&state.db, e, &text, limit),
+        ps_index::search_files(&state.db, e, &text, limit, 1),
+    );
+    let mut customers = state.db.customers(Some(&text), limit as u32).await?;
+    customers.truncate(limit);
+    Ok(SearchResults {
+        products: products?,
+        customers,
+        files: files?,
+    })
 }
 
 #[derive(Debug, Serialize, Type)]
