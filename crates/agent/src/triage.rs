@@ -196,12 +196,14 @@ pub(crate) mod tests {
                 address: "sales@example.com".into(),
                 display_name: String::new(),
                 username: String::new(),
-                imap_host: "mail.example.com".into(),
-                imap_port: 993,
-                imap_security: Security::Tls,
+                incoming_protocol: ps_core::Protocol::Imap,
+                incoming_host: "mail.example.com".into(),
+                incoming_port: 993,
+                incoming_security: Security::Tls,
                 smtp_host: "mail.example.com".into(),
                 smtp_port: 465,
                 smtp_security: Security::Tls,
+                smtp_username: String::new(),
             })
             .await
             .unwrap();

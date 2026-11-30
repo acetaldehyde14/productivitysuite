@@ -8,11 +8,12 @@
 
 use std::path::Path;
 
-use ps_core::{MailAccount, Result};
-use ps_store::{Db, FolderState, NewMessage};
+use ps_core::{MailAccount, Protocol, Result};
+use ps_store::{Db, Flags, FolderState, NewMessage};
 use ps_vault::SecretString;
 
 use crate::imap::{self, ImapMailbox, Mailbox};
+use crate::pop3::{self, PopMailbox};
 use crate::{parse, raw};
 
 pub const INBOX: &str = "INBOX";
@@ -22,6 +23,9 @@ pub const MAX_PER_RUN: usize = 500;
 const BATCH: usize = 25;
 /// How many of the newest stored messages get their flags refreshed.
 const FLAG_WINDOW: usize = 500;
+/// The UIDVALIDITY stored for POP3 mail. Real IMAP servers never use 0,
+/// so switching an account between protocols starts its inbox over.
+pub const POP3_UIDVALIDITY: u32 = 0;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncReport {
@@ -106,27 +110,16 @@ pub async fn sync_folder<M: Mailbox>(
         let mut mails = mailbox.fetch(chunk).await?;
         mails.sort_by_key(|m| m.uid);
         for mail in mails {
-            let hash = raw::store(mail_dir, &mail.body).await?;
-            let p = parse::parse(&mail.body);
-            let new = NewMessage {
-                account_id: account_id.to_string(),
-                folder: folder.to_string(),
-                uidvalidity: info.uidvalidity,
-                uid: mail.uid,
-                message_id: p.message_id,
-                in_reply_to: p.in_reply_to,
-                from: p.from,
-                to: p.to,
-                cc: p.cc,
-                subject: p.subject,
-                sent_at: p.sent_at,
-                snippet: p.snippet,
-                body_text: p.body_text,
-                body_html: p.body_html,
-                attachments: p.attachments,
-                raw_sha256: hash,
-                flags: mail.flags,
-            };
+            let new = stored_message(
+                mail_dir,
+                account_id,
+                folder,
+                info.uidvalidity,
+                mail.uid,
+                mail.flags,
+                &mail.body,
+            )
+            .await?;
             if let Some(id) = db.insert_message(&new).await? {
                 report.new_ids.push(id);
             }
@@ -179,8 +172,203 @@ pub async fn sync_folder<M: Mailbox>(
     Ok(report)
 }
 
+/// Saves the raw message and parses it into a row for the database.
+async fn stored_message(
+    mail_dir: &Path,
+    account_id: &str,
+    folder: &str,
+    uidvalidity: u32,
+    uid: u32,
+    flags: Flags,
+    body: &[u8],
+) -> Result<NewMessage> {
+    let hash = raw::store(mail_dir, body).await?;
+    let p = parse::parse(body);
+    Ok(NewMessage {
+        account_id: account_id.to_string(),
+        folder: folder.to_string(),
+        uidvalidity,
+        uid,
+        message_id: p.message_id,
+        in_reply_to: p.in_reply_to,
+        from: p.from,
+        to: p.to,
+        cc: p.cc,
+        subject: p.subject,
+        sent_at: p.sent_at,
+        snippet: p.snippet,
+        body_text: p.body_text,
+        body_html: p.body_html,
+        attachments: p.attachments,
+        raw_sha256: hash,
+        flags,
+    })
+}
+
+/// Syncs a POP3 inbox through any [`PopMailbox`].
+///
+/// The first run walks back from the newest message and stops at mail
+/// older than [`FIRST_SYNC_DAYS`] or after [`MAX_PER_RUN`] messages. Older
+/// mail is marked as seen and never downloaded. Later runs download every
+/// UIDL not seen before, oldest first. POP3 has no flags, so nothing is
+/// marked read or replied.
+pub async fn sync_pop<M: PopMailbox>(
+    db: &Db,
+    mail_dir: &Path,
+    account_id: &str,
+    mailbox: &mut M,
+    now_ms: i64,
+) -> Result<SyncReport> {
+    let state = db.folder_state(account_id, INBOX).await?;
+    if state.map(|s| s.uidvalidity) != Some(POP3_UIDVALIDITY) {
+        // New account, or it was IMAP before. Start clean.
+        db.pop3_reset(account_id).await?;
+        db.set_folder_state(
+            account_id,
+            INBOX,
+            FolderState {
+                uidvalidity: POP3_UIDVALIDITY,
+                last_uid: 0,
+            },
+        )
+        .await?;
+    }
+
+    let listing = mailbox.list().await?;
+    let known = db.pop3_known(account_id).await?;
+    let first = known.is_empty();
+
+    // Forget UIDLs deleted on the server, so the table does not grow forever.
+    let on_server: std::collections::HashSet<&str> =
+        listing.iter().map(|(_, u)| u.as_str()).collect();
+    let gone: Vec<String> = known
+        .keys()
+        .filter(|u| !on_server.contains(u.as_str()))
+        .cloned()
+        .collect();
+    db.pop3_forget(account_id, &gone).await?;
+
+    let mut fresh: Vec<(u32, String)> = listing
+        .into_iter()
+        .filter(|(_, u)| !known.contains_key(u))
+        .collect();
+
+    let mut report = SyncReport::default();
+    let mut next_uid = db.pop3_next_uid(account_id).await?;
+
+    if first {
+        let cutoff = now_ms - FIRST_SYNC_DAYS * 24 * 3600 * 1000;
+        fresh.reverse();
+        let mut rest = fresh.into_iter();
+        let mut stored = 0usize;
+        for (number, uidl) in rest.by_ref() {
+            let Some(body) = mailbox.retr(number).await? else {
+                tracing::warn!(number, "skipping a message over the size limit");
+                db.pop3_record(account_id, &[(uidl, None)]).await?;
+                continue;
+            };
+            if parse::parse(&body).sent_at.is_some_and(|t| t < cutoff) {
+                // Reached old mail. It and everything older stays behind.
+                db.pop3_record(account_id, &[(uidl, None)]).await?;
+                break;
+            }
+            let new = stored_message(
+                mail_dir,
+                account_id,
+                INBOX,
+                POP3_UIDVALIDITY,
+                next_uid,
+                Flags::default(),
+                &body,
+            )
+            .await?;
+            if let Some(id) = db.insert_message(&new).await? {
+                report.new_ids.push(id);
+            }
+            db.pop3_record(account_id, &[(uidl, Some(next_uid))])
+                .await?;
+            next_uid += 1;
+            stored += 1;
+            if stored >= MAX_PER_RUN {
+                break;
+            }
+        }
+        let skipped: Vec<(String, Option<u32>)> = rest.map(|(_, u)| (u, None)).collect();
+        db.pop3_record(account_id, &skipped).await?;
+        // The newest came first; show them oldest first like IMAP does.
+        report.new_ids.reverse();
+    } else {
+        report.more = fresh.len() > MAX_PER_RUN;
+        fresh.truncate(MAX_PER_RUN);
+        for (number, uidl) in fresh {
+            let Some(body) = mailbox.retr(number).await? else {
+                tracing::warn!(number, "skipping a message over the size limit");
+                db.pop3_record(account_id, &[(uidl, None)]).await?;
+                continue;
+            };
+            let new = stored_message(
+                mail_dir,
+                account_id,
+                INBOX,
+                POP3_UIDVALIDITY,
+                next_uid,
+                Flags::default(),
+                &body,
+            )
+            .await?;
+            if let Some(id) = db.insert_message(&new).await? {
+                report.new_ids.push(id);
+            }
+            db.pop3_record(account_id, &[(uidl, Some(next_uid))])
+                .await?;
+            next_uid += 1;
+        }
+    }
+
+    db.set_folder_state(
+        account_id,
+        INBOX,
+        FolderState {
+            uidvalidity: POP3_UIDVALIDITY,
+            last_uid: next_uid - 1,
+        },
+    )
+    .await?;
+    Ok(report)
+}
+
 /// Connects to the account's server and syncs its inbox.
 pub async fn sync_account(
+    db: &Db,
+    mail_dir: &Path,
+    account: &MailAccount,
+    password: &SecretString,
+) -> Result<SyncReport> {
+    let result = match account.incoming_protocol {
+        Protocol::Imap => sync_imap(db, mail_dir, account, password).await,
+        Protocol::Pop3 => sync_pop3(db, mail_dir, account, password).await,
+    };
+    if let Err(e) = &result {
+        let _ = db
+            .set_folder_error(&account.id, INBOX, &e.to_string())
+            .await;
+    }
+    result
+}
+
+async fn sync_pop3(
+    db: &Db,
+    mail_dir: &Path,
+    account: &MailAccount,
+    password: &SecretString,
+) -> Result<SyncReport> {
+    let mut session = pop3::connect(account, password).await?;
+    let result = sync_pop(db, mail_dir, &account.id, &mut session, ps_store::now_ms()).await;
+    session.quit().await;
+    result
+}
+
+async fn sync_imap(
     db: &Db,
     mail_dir: &Path,
     account: &MailAccount,
@@ -198,11 +386,6 @@ pub async fn sync_account(
     )
     .await;
     let _ = tokio::time::timeout(crate::NETWORK_TIMEOUT, mb.session.logout()).await;
-    if let Err(e) = &result {
-        let _ = db
-            .set_folder_error(&account.id, INBOX, &e.to_string())
-            .await;
-    }
     result
 }
 
@@ -284,12 +467,14 @@ pub(crate) mod tests {
                 address: "sales@example.com".into(),
                 display_name: "Sales".into(),
                 username: String::new(),
-                imap_host: "mail.example.com".into(),
-                imap_port: 993,
-                imap_security: Security::Tls,
+                incoming_protocol: ps_core::Protocol::Imap,
+                incoming_host: "mail.example.com".into(),
+                incoming_port: 993,
+                incoming_security: Security::Tls,
                 smtp_host: "mail.example.com".into(),
                 smtp_port: 465,
                 smtp_security: Security::Tls,
+                smtp_username: String::new(),
             })
             .await
             .unwrap();
@@ -358,6 +543,123 @@ pub(crate) mod tests {
         // Raw files were written.
         let count = walk(dir.path());
         assert_eq!(count, 3);
+    }
+
+    /// An in memory POP3 mailbox. Messages keep their order; deleting one
+    /// renumbers the rest, as a real server does in a new session.
+    #[derive(Default)]
+    struct FakePop {
+        mails: Vec<(String, Vec<u8>)>,
+        retrieved: Vec<u32>,
+    }
+
+    impl FakePop {
+        fn add(&mut self, uidl: &str, subject: &str, sent_ms: i64) {
+            let date = chrono::DateTime::from_timestamp_millis(sent_ms)
+                .unwrap()
+                .to_rfc2822();
+            let raw = format!(
+                "From: Customer <c@customer.sg>\r\nSubject: {subject}\r\nDate: {date}\r\nMessage-ID: <{uidl}@c>\r\n\r\nBody\r\n"
+            );
+            self.mails.push((uidl.into(), raw.into_bytes()));
+        }
+    }
+
+    impl PopMailbox for FakePop {
+        async fn list(&mut self) -> Result<Vec<(u32, String)>> {
+            Ok(self
+                .mails
+                .iter()
+                .enumerate()
+                .map(|(i, (u, _))| (i as u32 + 1, u.clone()))
+                .collect())
+        }
+
+        async fn retr(&mut self, number: u32) -> Result<Option<Vec<u8>>> {
+            self.retrieved.push(number);
+            Ok(self.mails.get(number as usize - 1).map(|(_, b)| b.clone()))
+        }
+    }
+
+    const NOW: i64 = 1_795_743_000_000;
+    const DAY: i64 = 24 * 3600 * 1000;
+
+    #[tokio::test]
+    async fn pop3_first_sync_stops_at_old_mail_then_takes_new() {
+        let (db, acc, dir) = setup().await;
+        let mut mb = FakePop::default();
+        mb.add("old1", "ancient", NOW - 90 * DAY);
+        mb.add("old2", "old", NOW - 40 * DAY);
+        mb.add("a", "one", NOW - 2 * DAY);
+        mb.add("b", "two", NOW - DAY);
+
+        let r = sync_pop(&db, dir.path(), &acc, &mut mb, NOW).await.unwrap();
+        assert_eq!(r.new_ids.len(), 2);
+        assert!(!r.more);
+        // Newest first, stopping at the first old one. "ancient" is never downloaded.
+        assert_eq!(mb.retrieved, [4, 3, 2]);
+        assert_eq!(inbox(&db).await, ["two", "one"]);
+        assert_eq!(walk(dir.path()), 2);
+        let known = db.pop3_known(&acc).await.unwrap();
+        assert_eq!(known.len(), 4);
+        assert_eq!(known["old1"], None);
+
+        // Nothing new: nothing downloaded.
+        mb.retrieved.clear();
+        let r = sync_pop(&db, dir.path(), &acc, &mut mb, NOW).await.unwrap();
+        assert!(r.new_ids.is_empty());
+        assert!(mb.retrieved.is_empty());
+
+        // A new message, and one deleted on the server, which renumbers the rest.
+        mb.mails.remove(0);
+        mb.add("c", "three", NOW);
+        let r = sync_pop(&db, dir.path(), &acc, &mut mb, NOW).await.unwrap();
+        assert_eq!(r.new_ids.len(), 1);
+        assert_eq!(mb.retrieved, [4]);
+        assert_eq!(inbox(&db).await, ["three", "two", "one"]);
+        // The deleted UIDL is forgotten, stored mail stays.
+        assert!(!db.pop3_known(&acc).await.unwrap().contains_key("old1"));
+        let state = db.folder_state(&acc, INBOX).await.unwrap().unwrap();
+        assert_eq!(state.uidvalidity, POP3_UIDVALIDITY);
+        assert_eq!(state.last_uid, 3);
+    }
+
+    #[tokio::test]
+    async fn pop3_caps_each_run_and_reports_more() {
+        let (db, acc, dir) = setup().await;
+        let mut mb = FakePop::default();
+        mb.add("first", "first", NOW);
+        sync_pop(&db, dir.path(), &acc, &mut mb, NOW).await.unwrap();
+        for i in 0..MAX_PER_RUN + 3 {
+            mb.add(&format!("n{i}"), "bulk", NOW);
+        }
+        let r = sync_pop(&db, dir.path(), &acc, &mut mb, NOW).await.unwrap();
+        assert_eq!(r.new_ids.len(), MAX_PER_RUN);
+        assert!(r.more);
+        let r = sync_pop(&db, dir.path(), &acc, &mut mb, NOW).await.unwrap();
+        assert_eq!(r.new_ids.len(), 3);
+        assert!(!r.more);
+    }
+
+    #[tokio::test]
+    async fn switching_from_imap_to_pop3_starts_over() {
+        let (db, acc, dir) = setup().await;
+        let mut imap = FakeMailbox {
+            uidvalidity: 5,
+            ..Default::default()
+        };
+        imap.add(1, "via imap");
+        sync_folder(&db, dir.path(), &acc, INBOX, &mut imap, NOW)
+            .await
+            .unwrap();
+        assert_eq!(inbox(&db).await, ["via imap"]);
+
+        let mut pop = FakePop::default();
+        pop.add("x", "via pop", NOW);
+        sync_pop(&db, dir.path(), &acc, &mut pop, NOW)
+            .await
+            .unwrap();
+        assert_eq!(inbox(&db).await, ["via pop"]);
     }
 
     fn walk(p: &Path) -> usize {

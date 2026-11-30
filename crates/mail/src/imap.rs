@@ -12,12 +12,11 @@ use futures::TryStreamExt;
 use ps_core::{Error, MailAccount, Result, Security};
 use ps_store::Flags;
 use ps_vault::{ExposeSecret, SecretString};
-use tokio::net::TcpStream;
-use tokio_rustls::client::TlsStream;
 
+use crate::net::{connect_tcp, MailStream};
 use crate::{mail_err, tls, NETWORK_TIMEOUT};
 
-pub type ImapSession = Session<TlsStream<TcpStream>>;
+pub type ImapSession = Session<MailStream>;
 
 /// What EXAMINE reports about a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,21 +81,15 @@ where
     }
 }
 
-/// Connects, sets up TLS and logs in.
+/// Connects, sets up TLS when asked to, and logs in.
 pub async fn connect(account: &MailAccount, password: &SecretString) -> Result<ImapSession> {
-    let host = account.imap_host.as_str();
-    let tcp = tokio::time::timeout(
-        NETWORK_TIMEOUT,
-        TcpStream::connect((host, account.imap_port)),
-    )
-    .await
-    .map_err(|_| Error::Mail(format!("could not reach {host}:{}", account.imap_port)))?
-    .map_err(|e| Error::Mail(format!("could not reach {host}:{}: {e}", account.imap_port)))?;
+    let host = account.incoming_host.as_str();
+    let tcp = connect_tcp(host, account.incoming_port).await?;
 
-    let client = match account.imap_security {
+    let client = match account.incoming_security {
         Security::Tls => {
             let tls = tls::upgrade(tcp, host).await?;
-            let mut client = Client::new(tls);
+            let mut client = Client::new(MailStream::Tls(Box::new(tls)));
             read_greeting(&mut client).await?;
             client
         }
@@ -106,7 +99,12 @@ pub async fn connect(account: &MailAccount, password: &SecretString) -> Result<I
             timed("STARTTLS", plain.run_command_and_check_ok("STARTTLS", None)).await?;
             let tls = tls::upgrade(plain.into_inner(), host).await?;
             // No greeting follows STARTTLS.
-            Client::new(tls)
+            Client::new(MailStream::Tls(Box::new(tls)))
+        }
+        Security::None => {
+            let mut client = Client::new(MailStream::Plain(tcp));
+            read_greeting(&mut client).await?;
+            client
         }
     };
 

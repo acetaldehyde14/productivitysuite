@@ -3,7 +3,7 @@
 //! Secrets only ever go in: there is no command that returns a stored
 //! password or API key to the UI.
 
-use ps_core::{AiSettings, MailAccount, Settings};
+use ps_core::{AiSettings, MailAccount, Protocol, Settings};
 use ps_store::{
     Actor, AuditEntry, Digest, Job, MailCounts, MessageDetail, MessageQuery, MessageSummary, Triage,
 };
@@ -164,6 +164,9 @@ pub async fn recent_audit(state: State<'_, AppState>, limit: u32) -> CmdResult<V
 pub struct AccountStatus {
     pub account: MailAccount,
     pub has_password: bool,
+    /// Whether the separate SMTP password is saved. False when SMTP uses
+    /// the incoming login.
+    pub has_smtp_password: bool,
     #[specta(type = Option<f64>)]
     pub last_sync_at: Option<i64>,
     pub last_error: Option<String>,
@@ -178,6 +181,14 @@ pub async fn list_accounts(state: State<'_, AppState>) -> CmdResult<Vec<AccountS
         let has_password = with_vault(&state, move |v| v.exists(&name))
             .await
             .unwrap_or(false);
+        let has_smtp_password = if account.smtp_separate_login() {
+            let name = account.smtp_secret_name();
+            with_vault(&state, move |v| v.exists(&name))
+                .await
+                .unwrap_or(false)
+        } else {
+            false
+        };
         let (last_sync_at, last_error) = match state.db.sync_status(&account.id).await? {
             Some((at, err)) => (Some(at), err),
             None => (None, None),
@@ -185,6 +196,7 @@ pub async fn list_accounts(state: State<'_, AppState>) -> CmdResult<Vec<AccountS
         out.push(AccountStatus {
             account,
             has_password,
+            has_smtp_password,
             last_sync_at,
             last_error,
         });
@@ -192,14 +204,64 @@ pub async fn list_accounts(state: State<'_, AppState>) -> CmdResult<Vec<AccountS
     Ok(out)
 }
 
-/// Saves an account. A new password goes to the keychain. If the address
-/// changed, the saved password moves to the new keychain name.
+/// Saves a typed secret, if any, and audits it.
+async fn store_secret(state: &AppState, name: String, value: Option<String>) -> CmdResult<()> {
+    if let Some(v) = value.filter(|p| !p.is_empty()) {
+        let key = name.clone();
+        with_vault(state, move |vault| vault.set(&key, &SecretString::from(v))).await?;
+        audit_secret_change(state, "secret.set", &name).await?;
+    }
+    Ok(())
+}
+
+/// Moves a saved secret to a new keychain name.
+async fn move_secret(state: &AppState, from: String, to: String) -> CmdResult<()> {
+    if from == to {
+        return Ok(());
+    }
+    let target = to.clone();
+    let moved = with_vault(state, move |v| {
+        if let Some(s) = v.get(&from)? {
+            if !v.exists(&target)? {
+                v.set(&target, &s)?;
+            }
+            v.delete(&from)?;
+            return Ok(true);
+        }
+        Ok(false)
+    })
+    .await?;
+    if moved {
+        audit_secret_change(state, "secret.move", &to).await?;
+    }
+    Ok(())
+}
+
+/// Deletes a secret if it is there, and audits it when it was.
+async fn remove_secret(state: &AppState, name: String) -> CmdResult<()> {
+    let key = name.clone();
+    let existed = with_vault(state, move |v| {
+        let had = v.exists(&key)?;
+        v.delete(&key)?;
+        Ok(had)
+    })
+    .await?;
+    if existed {
+        audit_secret_change(state, "secret.delete", &name).await?;
+    }
+    Ok(())
+}
+
+/// Saves an account. Typed passwords go to the keychain. If the address
+/// changed, saved passwords move to the new keychain names. Turning the
+/// separate SMTP login off removes its password.
 #[tauri::command]
 #[specta::specta]
 pub async fn save_account(
     state: State<'_, AppState>,
     account: MailAccount,
     password: Option<String>,
+    smtp_password: Option<String>,
 ) -> CmdResult<MailAccount> {
     let before = if account.id.is_empty() {
         None
@@ -207,29 +269,16 @@ pub async fn save_account(
         Some(state.db.account(&account.id).await?)
     };
     let saved = state.db.save_account(&account).await?;
-    let new_name = saved.secret_name();
 
-    if let Some(pw) = password.filter(|p| !p.is_empty()) {
-        let name = new_name.clone();
-        with_vault(&state, move |v| v.set(&name, &SecretString::from(pw))).await?;
-        audit_secret_change(&state, "secret.set", &new_name).await?;
+    if let Some(b) = &before {
+        move_secret(&state, b.secret_name(), saved.secret_name()).await?;
+        move_secret(&state, b.smtp_secret_name(), saved.smtp_secret_name()).await?;
     }
-    if let Some(old_name) = before.map(|b| b.secret_name()).filter(|n| *n != new_name) {
-        let (from, to) = (old_name.clone(), new_name.clone());
-        let moved = with_vault(&state, move |v| {
-            if let Some(s) = v.get(&from)? {
-                if !v.exists(&to)? {
-                    v.set(&to, &s)?;
-                }
-                v.delete(&from)?;
-                return Ok(true);
-            }
-            Ok(false)
-        })
-        .await?;
-        if moved {
-            audit_secret_change(&state, "secret.move", &new_name).await?;
-        }
+    store_secret(&state, saved.secret_name(), password).await?;
+    if saved.smtp_separate_login() {
+        store_secret(&state, saved.smtp_secret_name(), smtp_password).await?;
+    } else {
+        remove_secret(&state, saved.smtp_secret_name()).await?;
     }
 
     state.watchers.start(&state.ctx, saved.clone());
@@ -246,10 +295,8 @@ pub async fn delete_account(state: State<'_, AppState>, id: String) -> CmdResult
     let account = state.db.account(&id).await?;
     state.watchers.stop(&id);
     state.db.delete_account(&id).await?;
-    let name = account.secret_name();
-    let key = name.clone();
-    with_vault(&state, move |v| v.delete(&key)).await?;
-    audit_secret_change(&state, "secret.delete", &name).await?;
+    remove_secret(&state, account.secret_name()).await?;
+    remove_secret(&state, account.smtp_secret_name()).await?;
     services::emit(&state.ctx.app, "mail");
     Ok(())
 }
@@ -257,33 +304,57 @@ pub async fn delete_account(state: State<'_, AppState>, id: String) -> CmdResult
 #[derive(Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionTest {
-    /// Error text, or none when IMAP works.
-    pub imap_error: Option<String>,
+    /// Error text, or none when the incoming login (IMAP or POP3) works.
+    pub incoming_error: Option<String>,
     pub smtp_error: Option<String>,
-    /// Messages in the inbox, when IMAP worked.
+    /// Messages in the inbox, when the incoming login worked.
     pub inbox_count: Option<u32>,
 }
 
-/// Tries IMAP and SMTP logins. Uses the typed password, or the saved one.
+/// Tries the incoming and SMTP logins. Uses typed passwords, or the saved
+/// ones. Sends nothing and changes nothing on the server.
 #[tauri::command]
 #[specta::specta]
 pub async fn test_account(
     state: State<'_, AppState>,
     account: MailAccount,
     password: Option<String>,
+    smtp_password: Option<String>,
 ) -> CmdResult<ConnectionTest> {
     let account = account.normalized()?;
     let password = match password.filter(|p| !p.is_empty()) {
         Some(p) => SecretString::from(p),
         None => ps_mail::load_password(state.vault.clone(), &account).await?,
     };
-    let (imap, smtp) = tokio::join!(
-        ps_mail::imap::check(&account, &password),
-        ps_mail::smtp::check(&account, &password)
-    );
+    let smtp_password = if account.smtp_separate_login() {
+        match smtp_password.filter(|p| !p.is_empty()) {
+            Some(p) => Some(SecretString::from(p)),
+            None => ps_mail::load_smtp_password(state.vault.clone(), &account)
+                .await
+                .ok(),
+        }
+    } else {
+        Some(password.clone())
+    };
+    let incoming = async {
+        match account.incoming_protocol {
+            Protocol::Imap => ps_mail::imap::check(&account, &password).await,
+            Protocol::Pop3 => ps_mail::pop3::check(&account, &password).await,
+        }
+    };
+    let smtp = async {
+        match &smtp_password {
+            Some(pw) => ps_mail::smtp::check(&account, pw).await,
+            None => Err(ps_core::Error::Invalid(format!(
+                "enter the SMTP password for {}",
+                account.smtp_username
+            ))),
+        }
+    };
+    let (incoming, smtp) = tokio::join!(incoming, smtp);
     Ok(ConnectionTest {
-        inbox_count: imap.as_ref().ok().copied(),
-        imap_error: imap.err().map(|e| e.to_string()),
+        inbox_count: incoming.as_ref().ok().copied(),
+        incoming_error: incoming.err().map(|e| e.to_string()),
         smtp_error: smtp.err().map(|e| e.to_string()),
     })
 }

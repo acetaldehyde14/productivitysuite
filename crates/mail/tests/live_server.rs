@@ -7,13 +7,25 @@
 //! ```
 //!
 //! It appends test messages to the inbox, so use a throwaway mailbox.
+//!
+//! [`live_pop3_and_smtp_login`] only logs in and lists, so it is safe on a
+//! real mailbox. It reads its settings from `PS_LIVE_POP_*`:
+//!
+//! ```sh
+//! PS_LIVE_POP_HOST=mail.example.com PS_LIVE_POP_PORT=995 PS_LIVE_POP_SECURITY=tls \
+//! PS_LIVE_POP_USER=Me@Example.com PS_LIVE_POP_PASS=... \
+//! PS_LIVE_SMTP_HOST=smtp.example.net PS_LIVE_SMTP_PORT=465 PS_LIVE_SMTP_SECURITY=tls \
+//! PS_LIVE_SMTP_USER=relay@example.net PS_LIVE_SMTP_PASS=... \
+//!   cargo test -p ps-mail --test live_server live_pop3 -- --ignored --nocapture
+//! ```
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ps_core::{MailAccount, Security};
-use ps_mail::{imap, smtp, sync, watch};
+use ps_core::{MailAccount, Protocol, Security};
+use ps_mail::pop3::PopMailbox;
+use ps_mail::{imap, pop3, smtp, sync, watch};
 use ps_store::{Db, MailView, MessageQuery};
 use ps_vault::{MemoryVault, SecretString, Vault};
 
@@ -31,12 +43,14 @@ fn account(imap_port: u16, imap_sec: Security, smtp_port: u16, smtp_sec: Securit
         address: env("PS_LIVE_USER"),
         display_name: "Live test".into(),
         username: env("PS_LIVE_USER"),
-        imap_host: env("PS_LIVE_HOST"),
-        imap_port,
-        imap_security: imap_sec,
+        incoming_protocol: Protocol::Imap,
+        incoming_host: env("PS_LIVE_HOST"),
+        incoming_port: imap_port,
+        incoming_security: imap_sec,
         smtp_host: env("PS_LIVE_HOST"),
         smtp_port,
         smtp_security: smtp_sec,
+        smtp_username: String::new(),
     }
 }
 
@@ -161,4 +175,43 @@ async fn wait_for(hits: &AtomicUsize, n: usize, max: Duration) {
         assert!(start.elapsed() < max, "waited {max:?} for {n} callbacks");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+}
+
+/// Read only: logs in over POP3, lists the inbox, downloads the newest
+/// message without deleting it, and checks the SMTP login. Sends nothing.
+#[tokio::test]
+#[ignore = "needs a real mail server, see the file header"]
+async fn live_pop3_and_smtp_login() {
+    let acc = MailAccount {
+        id: String::new(),
+        address: env("PS_LIVE_POP_USER"),
+        display_name: "Live check".into(),
+        username: env("PS_LIVE_POP_USER"),
+        incoming_protocol: Protocol::Pop3,
+        incoming_host: env("PS_LIVE_POP_HOST"),
+        incoming_port: port("PS_LIVE_POP_PORT"),
+        incoming_security: Security::parse(&env("PS_LIVE_POP_SECURITY")),
+        smtp_host: env("PS_LIVE_SMTP_HOST"),
+        smtp_port: port("PS_LIVE_SMTP_PORT"),
+        smtp_security: Security::parse(&env("PS_LIVE_SMTP_SECURITY")),
+        smtp_username: env("PS_LIVE_SMTP_USER"),
+    }
+    .normalized()
+    .unwrap();
+    let pw = SecretString::from(env("PS_LIVE_POP_PASS"));
+    let smtp_pw = SecretString::from(env("PS_LIVE_SMTP_PASS"));
+
+    let n = pop3::check(&acc, &pw).await.unwrap();
+    println!("POP3 login works, {n} messages");
+    let mut s = pop3::connect(&acc, &pw).await.unwrap();
+    let list = s.list().await.unwrap();
+    assert_eq!(list.len() as u32, n);
+    if let Some((newest, _)) = list.last() {
+        let body = s.retr(*newest).await.unwrap().unwrap();
+        println!("newest message is {} bytes", body.len());
+    }
+    s.quit().await;
+
+    smtp::check(&acc, &smtp_pw).await.unwrap();
+    println!("SMTP login works, nothing sent");
 }

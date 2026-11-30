@@ -26,7 +26,8 @@ Full plan and system design: https://claude.ai/artifact/Acv2HoeD6CoYZsqfvK5NdT
    values when it is created, so changing settings never alters old
    documents. GST on requires a registration number.
 4. **Secrets live in the OS keychain**, through `ps-vault`. The database
-   stores only a secret's name (`mail:<address>`, `llm:<provider>`). No
+   stores only a secret's name (`mail:<address>` for incoming mail,
+   `smtp:<address>` for a separate SMTP login, `llm:<provider>`). No
    command returns a secret to the UI. Keychain calls are blocking: run
    them on a blocking thread (`with_vault` in `commands.rs`), never
    directly on the async runtime.
@@ -44,7 +45,7 @@ Full plan and system design: https://claude.ai/artifact/Acv2HoeD6CoYZsqfvK5NdT
 | `crates/core` | `ps-core` | Shared types: `Settings`, `GstSettings`, `AppPaths`, `Error`. No I/O. |
 | `crates/store` | `ps-store` | SQLite (`sqlx`), migrations, settings, audit log, durable job queue and `Worker` |
 | `crates/vault` | `ps-vault` | `Vault` trait, `KeyringVault` (OS keychain), `MemoryVault` for tests |
-| `crates/mail` | `ps-mail` | IMAP connect (TLS or STARTTLS), inbox sync, IDLE watcher, SMTP login check, MIME parsing, HTML sanitizer, raw `.eml` store |
+| `crates/mail` | `ps-mail` | IMAP and POP3 connect (TLS, STARTTLS or none), inbox sync for both, IDLE watcher or POP3 polling, SMTP login check with an optional separate login, MIME parsing, HTML sanitizer, raw `.eml` store |
 | `crates/llm` | `ps-llm` | `Provider` trait, `Anthropic` (native Claude API), `OpenAiCompatible` (OpenAI, xAI Grok, Z.ai GLM and self hosted), `Ollama`, `from_settings`, `list_models`, `extract_json` |
 | `crates/agent` | `ps-agent` | Triage of new mail and the daily digest. Prompts treat mail as JSON data |
 | `app/src-tauri` | `ps-app` | Tauri 2 shell. `services.rs` wires job handlers, two workers, IDLE watchers and timers |
@@ -75,8 +76,12 @@ throwaway mailbox):
 ```sh
 PS_LIVE_HOST=mail.example.com PS_LIVE_USER=me@example.com PS_LIVE_PASS=... \
 PS_LIVE_IMAPS=993 PS_LIVE_IMAP_STARTTLS=143 PS_LIVE_SMTPS=465 PS_LIVE_SMTP_STARTTLS=587 \
-  cargo test -p ps-mail --test live_server -- --ignored --nocapture
+  cargo test -p ps-mail --test live_server live_server_round_trip -- --ignored --nocapture
 ```
+
+`live_pop3_and_smtp_login` in the same file only logs in and reads, so it
+is safe on a real mailbox. Its `PS_LIVE_POP_*` and `PS_LIVE_SMTP_*`
+variables are listed in the file header.
 
 Linux needs `libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev`.
 
@@ -105,8 +110,15 @@ CI runs all of the above on Linux, Windows and macOS.
 - **UI refresh.** After a change the UI should see, call
   `services::emit(&app, "mail" | "digest")`. `main.tsx` maps that to query
   invalidations.
-- **Mail is read only on the server.** Sync uses EXAMINE and `BODY.PEEK[]`.
+- **Mail is read only on the server.** IMAP sync uses EXAMINE and
+  `BODY.PEEK[]`. POP3 sync uses UIDL and RETR and never sends DELE.
   "Done" is an app flag (`handled_at`), not a server change.
+- **POP3.** Stored under folder `INBOX` with UIDVALIDITY 0. `pop3_uidls`
+  maps each UIDL to a local number used as `messages.uid`. Switching an
+  account between IMAP and POP3 starts its inbox over.
+- **Migrations and foreign keys.** `Db::migrate` runs migrations with
+  foreign keys off and checks them after, so a migration can rebuild a
+  table (SQLite cannot change a CHECK in place) without cascading deletes.
 - **TLS.** All TLS goes through rustls with the aws-lc-rs provider and the OS
   certificate verifier. Do not add a second crypto provider (ring), or
   rustls cannot pick a default at runtime.
@@ -125,15 +137,18 @@ CI runs all of the above on Linux, Windows and macOS.
 | 2 | Customers, products, stock, price rules, AI mapped spreadsheet import, folder indexing, hybrid search | Next |
 | 3 | Quote drafts: extraction, product matching, tool loop, review queue, approve and send, quote PDF | |
 | 4 | Invoices: drafts, numbering, GST, PDF, learn from approved replies | |
-| 5 | More providers: OAuth, POP3, several accounts, Gemini, built in local models, OCR. (Claude, OpenAI, Grok and Z.ai are in already) | |
+| 5 | More providers: OAuth, several accounts, Gemini, built in local models, OCR. (Claude, OpenAI, Grok, Z.ai and POP3 are in already) | |
 | 6 | Installers, signing, auto updates, backups | |
 
 Phases 0 to 3 are the MVP.
 
 ## Decisions already made
 
-- The company runs a self hosted mail server with IMAP, POP3 and SMTP.
-  Password login over TLS. OAuth is optional and later.
+- The company's mail is on a shared host. Incoming is POP3 (the host
+  offers no IMAP for this account). Outgoing SMTP is a separate add on
+  with its own login name and password, and a different server name from
+  the mail domain. Password login (no SPA or NTLM), TLS where offered.
+  OAuth is optional and later.
 - Business data starts in Excel. The chosen model maps each sheet's columns
   once, the user confirms, Rust imports every row. After that the database
   is the source of truth.

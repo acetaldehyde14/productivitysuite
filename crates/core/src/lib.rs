@@ -12,6 +12,6 @@ pub mod settings;
 
 pub use ai::{AiProvider, AiSettings};
 pub use error::{Error, Result};
-pub use mail::{Address, AttachmentInfo, Category, MailAccount, Security};
+pub use mail::{Address, AttachmentInfo, Category, MailAccount, Protocol, Security};
 pub use paths::AppPaths;
 pub use settings::{GstSettings, Settings};

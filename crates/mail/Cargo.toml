@@ -26,4 +26,4 @@ chrono.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["net", "io-util", "fs", "rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["net", "io-util", "fs", "rt-multi-thread", "macros", "test-util"] }
