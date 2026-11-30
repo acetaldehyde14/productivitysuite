@@ -164,6 +164,7 @@ struct AccountRow {
     smtp_port: i64,
     smtp_security: String,
     smtp_username: String,
+    accept_any_cert_name: bool,
 }
 
 impl From<AccountRow> for MailAccount {
@@ -181,6 +182,7 @@ impl From<AccountRow> for MailAccount {
             smtp_port: r.smtp_port as u16,
             smtp_security: Security::parse(&r.smtp_security),
             smtp_username: r.smtp_username,
+            accept_any_cert_name: r.accept_any_cert_name,
         }
     }
 }
@@ -263,8 +265,8 @@ impl Db {
             sqlx::query(
                 "INSERT INTO mail_accounts (id, address, display_name, username, incoming_protocol,
                      incoming_host, incoming_port, incoming_security, smtp_host, smtp_port,
-                     smtp_security, smtp_username, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     smtp_security, smtp_username, accept_any_cert_name, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&a.id)
             .bind(&a.address)
@@ -278,6 +280,7 @@ impl Db {
             .bind(a.smtp_port as i64)
             .bind(a.smtp_security.as_str())
             .bind(&a.smtp_username)
+            .bind(a.accept_any_cert_name)
             .bind(now)
             .bind(now)
             .execute(&mut *tx)
@@ -294,7 +297,7 @@ impl Db {
                 "UPDATE mail_accounts SET address = ?, display_name = ?, username = ?,
                      incoming_protocol = ?, incoming_host = ?, incoming_port = ?,
                      incoming_security = ?, smtp_host = ?, smtp_port = ?, smtp_security = ?,
-                     smtp_username = ?, updated_at = ?
+                     smtp_username = ?, accept_any_cert_name = ?, updated_at = ?
                  WHERE id = ?",
             )
             .bind(&a.address)
@@ -308,6 +311,7 @@ impl Db {
             .bind(a.smtp_port as i64)
             .bind(a.smtp_security.as_str())
             .bind(&a.smtp_username)
+            .bind(a.accept_any_cert_name)
             .bind(now)
             .bind(&a.id)
             .execute(&mut *tx)
@@ -784,6 +788,7 @@ pub(crate) mod tests {
             smtp_port: 465,
             smtp_security: Security::Tls,
             smtp_username: String::new(),
+            accept_any_cert_name: false,
         }
     }
 
@@ -829,6 +834,26 @@ pub(crate) mod tests {
         let db = Db::open_in_memory().await.unwrap();
         let a = db.save_account(&account()).await.unwrap();
         (db, a.id)
+    }
+
+    #[tokio::test]
+    async fn saves_accept_any_cert_name() {
+        let db = Db::open_in_memory().await.unwrap();
+        let fresh = db.save_account(&account()).await.unwrap();
+        assert!(!db.account(&fresh.id).await.unwrap().accept_any_cert_name);
+
+        let mut on = fresh.clone();
+        on.accept_any_cert_name = true;
+        db.save_account(&on).await.unwrap();
+        assert!(db.account(&fresh.id).await.unwrap().accept_any_cert_name);
+
+        let mut other = account();
+        other.address = "Accounts@Example.com".into();
+        other.accept_any_cert_name = true;
+        let other = db.save_account(&other).await.unwrap();
+        let got = db.account(&other.id).await.unwrap();
+        assert!(got.accept_any_cert_name);
+        assert_eq!(got.address, "Accounts@Example.com");
     }
 
     fn query(view: MailView) -> MessageQuery {

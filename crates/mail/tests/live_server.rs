@@ -51,6 +51,7 @@ fn account(imap_port: u16, imap_sec: Security, smtp_port: u16, smtp_sec: Securit
         smtp_port,
         smtp_security: smtp_sec,
         smtp_username: String::new(),
+        accept_any_cert_name: false,
     }
 }
 
@@ -195,6 +196,7 @@ async fn live_pop3_and_smtp_login() {
         smtp_port: port("PS_LIVE_SMTP_PORT"),
         smtp_security: Security::parse(&env("PS_LIVE_SMTP_SECURITY")),
         smtp_username: env("PS_LIVE_SMTP_USER"),
+        accept_any_cert_name: false,
     }
     .normalized()
     .unwrap();

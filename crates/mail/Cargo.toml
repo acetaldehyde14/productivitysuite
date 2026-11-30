@@ -17,7 +17,12 @@ async-imap = { version = "0.12", default-features = false, features = ["runtime-
 futures = "0.3"
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "aws_lc_rs"] }
 rustls-platform-verifier = "0.7"
-lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier", "builder", "hostname"] }
+# Only to read the names a certificate covers. No crypto provider here.
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
+# webpki-roots: SMTP checks a certificate whose name differs against
+# Mozilla's root list, because lettre cannot skip only the name check
+# with the platform verifier.
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier", "webpki-roots", "builder", "hostname"] }
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 ammonia = "4"
 sha2 = "0.10"

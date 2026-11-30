@@ -11,7 +11,7 @@
 use lettre::message::header::ContentType;
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
-use lettre::transport::smtp::client::Tls;
+use lettre::transport::smtp::client::{CertificateStore, Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use ps_core::{Address, Error, MailAccount, Result, Security};
 use ps_vault::{ExposeSecret, SecretString};
@@ -23,7 +23,14 @@ fn transport(
     password: &SecretString,
 ) -> Result<AsyncSmtpTransport<Tokio1Executor>> {
     let host = account.smtp_host.as_str();
+    let any_name = account.accept_any_cert_name;
     let builder = match account.smtp_security {
+        Security::Tls if any_name => any_name_tls(host).map(|p| {
+            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host).tls(Tls::Wrapper(p))
+        }),
+        Security::StartTls if any_name => any_name_tls(host).map(|p| {
+            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host).tls(Tls::Required(p))
+        }),
         Security::Tls => AsyncSmtpTransport::<Tokio1Executor>::relay(host),
         Security::StartTls => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host),
         // The user chose a server without encryption. Never upgrade on
@@ -46,6 +53,17 @@ fn transport(
         .build())
 }
 
+/// TLS that accepts a certificate made out to another server name. The
+/// chain and dates are still checked, against Mozilla's root list:
+/// lettre skips only the name check with that list, not with the
+/// operating system's verifier.
+fn any_name_tls(host: &str) -> std::result::Result<TlsParameters, lettre::transport::smtp::Error> {
+    TlsParameters::builder(host.to_string())
+        .certificate_store(CertificateStore::WebpkiRoots)
+        .dangerous_accept_invalid_hostnames(true)
+        .build_rustls()
+}
+
 /// Connects, logs in and says goodbye. Sends nothing.
 pub async fn check(account: &MailAccount, password: &SecretString) -> Result<()> {
     let host = account.smtp_host.clone();
@@ -58,6 +76,10 @@ pub async fn check(account: &MailAccount, password: &SecretString) -> Result<()>
         Ok(Err(e)) if e.is_permanent() => Err(Error::Mail(format!(
             "{host} rejected the SMTP login for {}. Check the SMTP login name and password.",
             account.smtp_login()
+        ))),
+        Ok(Err(e)) if e.is_tls() => Err(Error::Mail(crate::tls::tls_failure(
+            &host,
+            &format!("{e:?}"),
         ))),
         Ok(Err(e)) => Err(Error::Mail(format!("SMTP check for {host} failed: {e}"))),
         Err(_) => Err(Error::Mail(format!(
@@ -145,6 +167,10 @@ pub async fn send(account: &MailAccount, password: &SecretString, mail: &Outgoin
         Ok(Err(e)) if e.is_permanent() => {
             Err(Error::Mail(format!("{host} refused the message: {e}")))
         }
+        Ok(Err(e)) if e.is_tls() => Err(Error::Mail(crate::tls::tls_failure(
+            &host,
+            &format!("{e:?}"),
+        ))),
         Ok(Err(e)) => Err(Error::Mail(format!("sending through {host} failed: {e}"))),
         Err(_) => Err(Error::Mail(format!(
             "{host} did not answer in time. The reply may not have gone out."
@@ -170,6 +196,7 @@ mod tests {
             smtp_port: 465,
             smtp_security: Security::Tls,
             smtp_username: String::new(),
+            accept_any_cert_name: false,
         }
     }
 

@@ -88,7 +88,7 @@ pub async fn connect(account: &MailAccount, password: &SecretString) -> Result<I
 
     let client = match account.incoming_security {
         Security::Tls => {
-            let tls = tls::upgrade(tcp, host).await?;
+            let tls = tls::upgrade(tcp, host, account.accept_any_cert_name).await?;
             let mut client = Client::new(MailStream::Tls(Box::new(tls)));
             read_greeting(&mut client).await?;
             client
@@ -97,7 +97,7 @@ pub async fn connect(account: &MailAccount, password: &SecretString) -> Result<I
             let mut plain = Client::new(tcp);
             read_greeting(&mut plain).await?;
             timed("STARTTLS", plain.run_command_and_check_ok("STARTTLS", None)).await?;
-            let tls = tls::upgrade(plain.into_inner(), host).await?;
+            let tls = tls::upgrade(plain.into_inner(), host, account.accept_any_cert_name).await?;
             // No greeting follows STARTTLS.
             Client::new(MailStream::Tls(Box::new(tls)))
         }

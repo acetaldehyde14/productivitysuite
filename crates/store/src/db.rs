@@ -105,7 +105,7 @@ mod tests {
             .fetch_one(db.pool())
             .await
             .unwrap();
-        assert_eq!(n, 7);
+        assert_eq!(n, 8);
     }
 
     /// 0006 rebuilds mail_accounts. Mail stored under an account before it

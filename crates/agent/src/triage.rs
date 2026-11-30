@@ -204,6 +204,7 @@ pub(crate) mod tests {
                 smtp_port: 465,
                 smtp_security: Security::Tls,
                 smtp_username: String::new(),
+                accept_any_cert_name: false,
             })
             .await
             .unwrap();
