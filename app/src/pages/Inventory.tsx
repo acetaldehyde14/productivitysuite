@@ -81,7 +81,7 @@ export function InventoryPage() {
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-5">
               <SearchBox value={search} onChange={setSearch} placeholder="Filter by SKU or name" />
-              <select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)} className={cx(selectClass, "h-7 text-xs")}>
+              <select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)} className={selectClass.replace("h-8", "h-7").replace("text-[13px]", "text-xs")}>
                 <option value="">All categories</option>
                 {(categories.data ?? []).map((c) => (
                   <option key={c}>{c}</option>
@@ -272,7 +272,7 @@ function ProductForm({ product, onSaved, onDeleted }: { product: Product | null;
         </Field>
       </div>
       <div className="mt-3 grid grid-cols-3 gap-3">
-        <Field label="List price before GST">
+        <Field label="Price before GST">
           <input className={cx(inputClass, "tabular-nums")} value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" />
         </Field>
         <Field label="Unit">
@@ -494,7 +494,7 @@ function RuleList({ rules, compact }: { rules: PriceRule[]; compact?: boolean })
           <span className="text-xs text-ink-2">{r.minQty > 1 ? `${qty(r.minQty)}+ units` : "Any qty"}</span>
           <span className="ml-auto font-medium tabular-nums">{ruleEffect(r)}</span>
           {!compact && (
-            <span className="w-40 truncate text-xs text-muted">
+            <span className="w-56 truncate text-xs text-muted">
               {r.validFrom || r.validTo ? `${r.validFrom ? dateInput(r.validFrom) : "…"} to ${r.validTo ? dateInput(r.validTo) : "…"}` : r.note}
             </span>
           )}
@@ -653,7 +653,7 @@ function RulesView() {
             <RuleList rules={rules.data} />
           </div>
         )}
-        <div className="px-5 pb-6">
+        <div className="max-w-2xl px-5 pb-6">
           <RuleForm />
         </div>
       </div>

@@ -41,20 +41,24 @@ Full plan and system design: https://claude.ai/artifact/Acv2HoeD6CoYZsqfvK5NdT
 
 | Path | Crate | Holds |
 | --- | --- | --- |
-| `crates/core` | `ps-core` | Shared types: `Settings`, `GstSettings`, `AppPaths`, `Error`. No I/O. |
-| `crates/store` | `ps-store` | SQLite (`sqlx`), migrations, settings, audit log, durable job queue and `Worker` |
+| `crates/core` | `ps-core` | Shared types: `Settings`, `GstSettings`, `AppPaths`, `Error`, business records, `money` (cents), `pricing` (rule engine), `import` (sheet mapping and row parsing). No I/O. |
+| `crates/store` | `ps-store` | SQLite (`sqlx`), migrations, settings, audit log, durable job queue and `Worker`, customers, products, stock, price rules, imports, index tables (FTS5) |
 | `crates/vault` | `ps-vault` | `Vault` trait, `KeyringVault` (OS keychain), `MemoryVault` for tests |
 | `crates/mail` | `ps-mail` | IMAP connect (TLS or STARTTLS), inbox sync, IDLE watcher, SMTP login check, MIME parsing, HTML sanitizer, raw `.eml` store |
 | `crates/llm` | `ps-llm` | `Provider` trait, `OpenAiCompatible` (OpenAI and self hosted), `Ollama`, `from_settings`, `extract_json` |
-| `crates/agent` | `ps-agent` | Triage of new mail and the daily digest. Prompts treat mail as JSON data |
-| `app/src-tauri` | `ps-app` | Tauri 2 shell. `services.rs` wires job handlers, two workers, IDLE watchers and timers |
+| `crates/agent` | `ps-agent` | Triage of new mail, the daily digest, spreadsheet column mapping. Prompts treat mail and cells as JSON data |
+| `crates/index` | `ps-index` | Spreadsheet reading (calamine, csv), text extraction (PDF, Word, text), chunking, `Embedder` trait with `HashEmbedder`, folder scan, hybrid search (FTS5 plus vectors, RRF) |
+| `app/src-tauri` | `ps-app` | Tauri 2 shell. `services.rs` wires job handlers, three workers, IDLE watchers and timers |
 | `app/src` | | React 19, TypeScript, Tailwind 4, TanStack Query, lucide icons |
 
 Keep logic in the `ps-*` crates. The Tauri crate only wires things up and
 maps errors, so the core can later run headless.
 
-Planned crates from the design: `index` (file ingestion and hybrid
-search) and `docs` (Typst PDFs). Name them `ps-index` and `ps-docs`.
+Planned crate from the design: `docs` (Typst PDFs). Name it `ps-docs`.
+
+Search uses `HashEmbedder` (word and letter triple hashing, no model
+download). A neural embedder plugs in behind the `Embedder` trait later.
+Every vector stores its model name, so a model change reindexes files.
 
 ## Commands
 
@@ -97,14 +101,14 @@ CI runs all of the above on Linux, Windows and macOS.
 - **Background work.** Enqueue a job with a `kind` like `mail.sync` and
   register a handler with `Worker::on` in `services.rs`. Handlers return
   `Err(String)` to retry with backoff. An interrupted run counts as an
-  attempt. There are two exclusive workers: the mail worker (`mail.sync`,
-  `system.ping`) and the AI worker (`ai.triage_pending`, `digest.build`), so
-  a slow model never delays sync. A new kind must be registered on one of
-  them or it stays queued. Use `enqueue_unique` for work a second copy
+  attempt. There are three exclusive workers: the mail worker (`mail.sync`,
+  `system.ping`), the AI worker (`ai.triage_pending`, `digest.build`) and
+  the index worker (`index.scan`), so a slow model never delays sync. A
+  new kind must be registered on one of them or it stays queued. Use `enqueue_unique` for work a second copy
   would only repeat.
 - **UI refresh.** After a change the UI should see, call
-  `services::emit(&app, "mail" | "digest")`. `main.tsx` maps that to query
-  invalidations.
+  `services::emit(&app, "mail" | "digest" | "business" | "index")`.
+  `main.tsx` maps that to query invalidations.
 - **Mail is read only on the server.** Sync uses EXAMINE and `BODY.PEEK[]`.
   "Done" is an app flag (`handled_at`), not a server change.
 - **TLS.** All TLS goes through rustls with the aws-lc-rs provider and the OS
@@ -122,8 +126,8 @@ CI runs all of the above on Linux, Windows and macOS.
 | --- | --- | --- |
 | 0 | Foundations: workspace, SQLite, settings, job queue, keychain, shell, CI | Done |
 | 1 | One IMAP and SMTP account, sync with IDLE, safe HTML reader, LLM layer (OpenAI compatible and Ollama), triage, daily digest | Done |
-| 2 | Customers, products, stock, price rules, AI mapped spreadsheet import, folder indexing, hybrid search | Next |
-| 3 | Quote drafts: extraction, product matching, tool loop, review queue, approve and send, quote PDF | |
+| 2 | Customers, products, stock, price rules, AI mapped spreadsheet import, folder indexing, hybrid search | Done |
+| 3 | Quote drafts: extraction, product matching, tool loop, review queue, approve and send, quote PDF | Next |
 | 4 | Invoices: drafts, numbering, GST, PDF, learn from approved replies | |
 | 5 | More providers: OAuth, POP3, several accounts, native Anthropic and Gemini, built in local models, OCR | |
 | 6 | Installers, signing, auto updates, backups | |

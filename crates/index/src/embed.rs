@@ -18,7 +18,7 @@ pub trait Embedder: Send + Sync {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HashEmbedder;
 
-pub const HASH_DIMS: usize = 384;
+pub const HASH_DIMS: usize = 2048;
 
 fn fnv1a(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -52,7 +52,7 @@ pub(crate) fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 
 impl Embedder for HashEmbedder {
     fn model(&self) -> &str {
-        "hash-ngram-v1"
+        "hash-ngram-v2"
     }
 
     fn embed(&self, text: &str) -> Vec<f32> {
@@ -97,6 +97,9 @@ mod tests {
         assert!(cosine(&q, &close) > cosine(&q, &far) + 0.2);
         assert!((cosine(&close, &close) - 1.0).abs() < 1e-5);
         assert_eq!(e.embed("").iter().filter(|x| **x != 0.0).count(), 0);
+        // Unrelated words must not collide into a match.
+        let bolt = e.embed("BLT-M10-50 Hex bolt M10 × 50mm Fasteners");
+        assert!(cosine(&e.embed("acme"), &bolt) < 0.12);
     }
 
     #[test]
