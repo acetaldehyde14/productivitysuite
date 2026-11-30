@@ -5,6 +5,9 @@ import { listen } from "@tauri-apps/api/event";
 import "@fontsource-variable/inter";
 import App from "./App";
 import "./index.css";
+import { initScale } from "./lib/scale";
+
+initScale();
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },

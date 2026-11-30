@@ -5,6 +5,7 @@
 mod commands;
 mod logging;
 mod services;
+mod window;
 
 use std::sync::Arc;
 
@@ -130,6 +131,10 @@ pub fn run() {
             paths.ensure()?;
             let log_guard = logging::init(&paths.logs());
             tracing::info!(data_dir = %paths.root().display(), "starting");
+
+            if let Some(main) = app.get_webview_window("main") {
+                window::fit_and_show(&main);
+            }
 
             let db = tauri::async_runtime::block_on(Db::open(&paths.database()))?;
             let jobs = JobQueue::new(db.clone());

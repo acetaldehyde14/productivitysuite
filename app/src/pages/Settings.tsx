@@ -4,6 +4,7 @@ import { CheckCircle2, RefreshCw, XCircle } from "lucide-react";
 import { api, unwrap, type AiProvider, type ConnectionTest, type MailAccount, type Protocol, type Security, type Settings } from "../api";
 import { Button, Field, inputClass, Notice, Section, Toggle, TopBar } from "../components/ui";
 import { ago } from "../lib/format";
+import { autoScale, currentScale, getScaleChoice, onScaleChange, SCALE_STEPS, setScaleChoice, type ScaleChoice } from "../lib/scale";
 
 export function SettingsPage() {
   return (
@@ -12,8 +13,40 @@ export function SettingsPage() {
       <div className="flex-1 overflow-y-auto px-8 py-6">
         <MailAccountSection />
         <AppSettings />
+        <DisplaySection />
       </div>
     </>
+  );
+}
+
+// ---- display ----
+
+const pct = (n: number) => `${Math.round(n * 100)}%`;
+
+function DisplaySection() {
+  const [choice, setChoice] = useState<ScaleChoice>(getScaleChoice);
+  const [, redraw] = useState(0);
+  useEffect(() => onScaleChange(() => {
+    setChoice(getScaleChoice());
+    redraw((n) => n + 1);
+  }), []);
+  return (
+    <Section title="Display" hint="Interface size on this computer. Auto makes things a little smaller when the window is small.">
+      <Field label="Interface size" hint="Ctrl + and Ctrl - also change it. Ctrl 0 goes back to Auto.">
+        <select
+          className={`${inputClass} w-56`}
+          value={String(choice)}
+          onChange={(e) => setScaleChoice(e.target.value === "auto" ? "auto" : Number(e.target.value))}
+        >
+          <option value="auto">Auto (now {pct(choice === "auto" ? currentScale() : autoScale())})</option>
+          {SCALE_STEPS.map((s) => (
+            <option key={s} value={String(s)}>
+              {pct(s)}
+            </option>
+          ))}
+        </select>
+      </Field>
+    </Section>
   );
 }
 
