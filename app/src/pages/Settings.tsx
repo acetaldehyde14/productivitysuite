@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, RefreshCw, XCircle } from "lucide-react";
-import { api, unwrap, type AiProvider, type ConnectionTest, type MailAccount, type Security, type Settings } from "../api";
+import { api, unwrap, type AiProvider, type ConnectionTest, type MailAccount, type Protocol, type Security, type Settings } from "../api";
 import { Button, Field, inputClass, Notice, Section, Toggle, TopBar } from "../components/ui";
 import { ago } from "../lib/format";
 
@@ -24,17 +24,22 @@ const EMPTY: MailAccount = {
   address: "",
   displayName: "",
   username: "",
-  imapHost: "",
-  imapPort: 993,
-  imapSecurity: "tls",
+  incomingProtocol: "imap",
+  incomingHost: "",
+  incomingPort: 993,
+  incomingSecurity: "tls",
   smtpHost: "",
   smtpPort: 465,
   smtpSecurity: "tls",
+  smtpUsername: "",
 };
 
-const DEFAULT_PORT: Record<"imap" | "smtp", Record<Security, number>> = {
-  imap: { tls: 993, starttls: 143 },
-  smtp: { tls: 465, starttls: 587 },
+type PortKind = Protocol | "smtp";
+
+const DEFAULT_PORT: Record<PortKind, Record<Security, number>> = {
+  imap: { tls: 993, starttls: 143, none: 143 },
+  pop3: { tls: 995, starttls: 110, none: 110 },
+  smtp: { tls: 465, starttls: 587, none: 587 },
 };
 
 function MailAccountSection() {
@@ -43,23 +48,34 @@ function MailAccountSection() {
   const current = accounts.data?.[0];
   const [draft, setDraft] = useState<MailAccount | null>(null);
   const [password, setPassword] = useState("");
+  const [smtpPassword, setSmtpPassword] = useState("");
+  const [separateSmtp, setSeparateSmtp] = useState(false);
   const [test, setTest] = useState<ConnectionTest | null>(null);
 
   useEffect(() => {
-    if (accounts.data && draft === null) setDraft(current?.account ?? EMPTY);
+    if (accounts.data && draft === null) {
+      const a = current?.account ?? EMPTY;
+      setDraft(a);
+      setSeparateSmtp(a.smtpUsername !== "");
+    }
   }, [accounts.data, current, draft]);
+
+  // What gets saved: the SMTP login name only while the switch is on.
+  const outgoing = (): MailAccount => ({ ...draft!, smtpUsername: separateSmtp ? draft!.smtpUsername : "" });
 
   const refresh = () => qc.invalidateQueries({ queryKey: ["accounts"] });
   const save = useMutation({
-    mutationFn: () => unwrap(api.saveAccount(draft!, password || null)),
+    mutationFn: () => unwrap(api.saveAccount(outgoing(), password || null, (separateSmtp && smtpPassword) || null)),
     onSuccess: (a) => {
       setDraft(a);
+      setSeparateSmtp(a.smtpUsername !== "");
       setPassword("");
+      setSmtpPassword("");
     },
     onSettled: refresh,
   });
   const check = useMutation({
-    mutationFn: () => unwrap(api.testAccount(draft!, password || null)),
+    mutationFn: () => unwrap(api.testAccount(outgoing(), password || null, (separateSmtp && smtpPassword) || null)),
     onMutate: () => setTest(null),
     onSuccess: setTest,
   });
@@ -67,6 +83,7 @@ function MailAccountSection() {
     mutationFn: () => unwrap(api.deleteAccount(current!.account.id)),
     onSuccess: () => {
       setDraft(EMPTY);
+      setSeparateSmtp(false);
       setTest(null);
     },
     onSettled: () => {
@@ -81,29 +98,46 @@ function MailAccountSection() {
 
   // Most self hosted servers use mail.<domain>. Fill it in once.
   const onAddress = (address: string) => {
-    const domain = address.split("@")[1];
-    const guess = domain && domain.includes(".") ? `mail.${domain}` : "";
+    const guess = guessFor(address);
     set({
       address,
-      imapHost: draft.imapHost && draft.imapHost !== guessFor(draft.address) ? draft.imapHost : guess,
+      incomingHost: draft.incomingHost && draft.incomingHost !== guessFor(draft.address) ? draft.incomingHost : guess,
       smtpHost: draft.smtpHost && draft.smtpHost !== guessFor(draft.address) ? draft.smtpHost : guess,
     });
   };
 
+  const onProtocol = (p: Protocol) =>
+    set({ incomingProtocol: p, incomingPort: DEFAULT_PORT[p][draft.incomingSecurity] });
+
   const busy = save.isPending || check.isPending || remove.isPending;
   const needsPassword = !current?.hasPassword && !password;
+  const savedSmtpLogin = current?.account.smtpUsername ?? "";
+  const needsSmtpPassword =
+    separateSmtp &&
+    !smtpPassword &&
+    !(current?.hasSmtpPassword && savedSmtpLogin !== "" && savedSmtpLogin === draft.smtpUsername.trim());
+  const missingSmtpLogin = separateSmtp && draft.smtpUsername.trim() === "";
+  const blocked = busy || needsPassword || needsSmtpPassword || missingSmtpLogin;
+  const pop = draft.incomingProtocol === "pop3";
+  const unencrypted = draft.incomingSecurity === "none" || draft.smtpSecurity === "none";
+  const protocolName = pop ? "POP3" : "IMAP";
 
   return (
     <Section
       title="Mail account"
-      hint="Your company's own mail server. The password goes into this computer's keychain, never the app database."
+      hint="Your company's own mail server. Passwords go into this computer's keychain, never the app database."
     >
       {current && (
         <div className="-mt-1 text-xs text-muted">
           {current.lastError ? (
             <span className="text-danger">Last sync failed: {current.lastError}</span>
           ) : current.lastSyncAt ? (
-            <>Last synced {ago(current.lastSyncAt)}. New mail arrives within seconds while the app is open.</>
+            <>
+              Last synced {ago(current.lastSyncAt)}.{" "}
+              {current.account.incomingProtocol === "pop3"
+                ? "The app checks for new mail every 3 minutes while it is open."
+                : "New mail arrives within seconds while the app is open."}
+            </>
           ) : (
             <>Waiting for the first sync.</>
           )}
@@ -116,7 +150,7 @@ function MailAccountSection() {
         <Field label="Your name" hint="Shown on replies later.">
           <input className={inputClass} value={draft.displayName} onChange={(e) => set({ displayName: e.target.value })} />
         </Field>
-        <Field label="Login name" hint="Leave empty if it is the email address.">
+        <Field label="Login name" hint="Leave empty to use the email address exactly as typed. Some servers care about capital letters.">
           <input className={inputClass} value={draft.username} onChange={(e) => set({ username: e.target.value })} />
         </Field>
         <Field label="Password">
@@ -131,35 +165,89 @@ function MailAccountSection() {
         </Field>
       </div>
 
-      <ServerRow
-        label="Incoming (IMAP)"
-        host={draft.imapHost}
-        port={draft.imapPort}
-        security={draft.imapSecurity}
-        onChange={(host, port, security) => set({ imapHost: host, imapPort: port, imapSecurity: security })}
-        kind="imap"
+      <div className="grid grid-cols-[110px_1fr_90px_170px] gap-3">
+        <Field label="Incoming">
+          <select className={inputClass} value={draft.incomingProtocol} onChange={(e) => onProtocol(e.target.value as Protocol)}>
+            <option value="imap">IMAP</option>
+            <option value="pop3">POP3</option>
+          </select>
+        </Field>
+        <ServerFields
+          label={`${protocolName} server`}
+          host={draft.incomingHost}
+          port={draft.incomingPort}
+          security={draft.incomingSecurity}
+          onChange={(host, port, security) => set({ incomingHost: host, incomingPort: port, incomingSecurity: security })}
+          kind={draft.incomingProtocol}
+        />
+      </div>
+      {pop && (
+        <p className="-mt-2 text-xs text-muted">
+          POP3 reads the inbox only. The app never deletes mail from the server, so your other devices still see it.
+        </p>
+      )}
+
+      <div className="grid grid-cols-[1fr_90px_170px] gap-3">
+        <ServerFields
+          label="Outgoing (SMTP) server"
+          host={draft.smtpHost}
+          port={draft.smtpPort}
+          security={draft.smtpSecurity}
+          onChange={(host, port, security) => set({ smtpHost: host, smtpPort: port, smtpSecurity: security })}
+          kind="smtp"
+        />
+      </div>
+
+      <Toggle
+        checked={separateSmtp}
+        onChange={setSeparateSmtp}
+        label="SMTP has its own login"
+        hint="Turn on if your host gave you a separate SMTP login name and password, such as an SMTP add on."
       />
-      <ServerRow
-        label="Outgoing (SMTP)"
-        host={draft.smtpHost}
-        port={draft.smtpPort}
-        security={draft.smtpSecurity}
-        onChange={(host, port, security) => set({ smtpHost: host, smtpPort: port, smtpSecurity: security })}
-        kind="smtp"
-      />
+      {separateSmtp && (
+        <div className="grid grid-cols-2 gap-4">
+          <Field label="SMTP login name">
+            <input
+              className={inputClass}
+              value={draft.smtpUsername}
+              onChange={(e) => set({ smtpUsername: e.target.value })}
+              placeholder="name@smtp.host.net"
+            />
+          </Field>
+          <Field label="SMTP password">
+            <input
+              className={inputClass}
+              type="password"
+              autoComplete="off"
+              value={smtpPassword}
+              onChange={(e) => setSmtpPassword(e.target.value)}
+              placeholder={current?.hasSmtpPassword ? "Saved. Type to replace." : "Required"}
+            />
+          </Field>
+        </div>
+      )}
+
+      {unencrypted && (
+        <Notice kind="error">
+          A server is set to no encryption. Your password and mail travel across the network in the clear. Use SSL/TLS whenever the server offers it.
+        </Notice>
+      )}
 
       {test && (
         <div className="flex flex-col gap-1 rounded-lg border border-line bg-sunken px-3 py-2 text-xs">
-          <Result ok={!test.imapError} label={test.imapError ?? `IMAP works. ${test.inboxCount ?? 0} messages in the inbox.`} />
+          <Result
+            ok={!test.incomingError}
+            label={test.incomingError ?? `${protocolName} works. ${test.inboxCount ?? 0} messages in the inbox.`}
+          />
           <Result ok={!test.smtpError} label={test.smtpError ?? "SMTP login works. Nothing was sent."} />
         </div>
       )}
 
       <div className="flex items-center gap-2">
-        <Button onClick={() => save.mutate()} disabled={busy || needsPassword}>
+        <Button onClick={() => save.mutate()} disabled={blocked}>
           {save.isPending ? "Saving…" : current ? "Save account" : "Add account"}
         </Button>
-        <Button variant="secondary" onClick={() => check.mutate()} disabled={busy || needsPassword}>
+        <Button variant="secondary" onClick={() => check.mutate()} disabled={blocked}>
           {check.isPending ? "Testing…" : "Test connection"}
         </Button>
         {current && (
@@ -178,7 +266,7 @@ function MailAccountSection() {
 
 function guessFor(address: string): string {
   const d = address.split("@")[1];
-  return d && d.includes(".") ? `mail.${d}` : "";
+  return d && d.includes(".") ? `mail.${d.toLowerCase()}` : "";
 }
 
 function Result({ ok, label }: { ok: boolean; label: string }) {
@@ -190,7 +278,8 @@ function Result({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-function ServerRow({
+/** Host, port and security inputs. The parent grid lays them out. */
+function ServerFields({
   label,
   host,
   port,
@@ -203,11 +292,11 @@ function ServerRow({
   port: number;
   security: Security;
   onChange: (host: string, port: number, security: Security) => void;
-  kind: "imap" | "smtp";
+  kind: PortKind;
 }) {
   return (
-    <div className="grid grid-cols-[1fr_90px_150px] gap-3">
-      <Field label={`${label} server`}>
+    <>
+      <Field label={label}>
         <input className={inputClass} value={host} onChange={(e) => onChange(e.target.value, port, security)} placeholder="mail.yourcompany.sg" />
       </Field>
       <Field label="Port">
@@ -231,9 +320,10 @@ function ServerRow({
         >
           <option value="tls">SSL/TLS</option>
           <option value="starttls">STARTTLS</option>
+          <option value="none">None (not encrypted)</option>
         </select>
       </Field>
-    </div>
+    </>
   );
 }
 

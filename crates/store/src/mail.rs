@@ -1,6 +1,6 @@
 //! Mail accounts, synced messages, AI triage results and digests.
 
-use ps_core::{Address, AttachmentInfo, Category, Error, MailAccount, Result, Security};
+use ps_core::{Address, AttachmentInfo, Category, Error, MailAccount, Protocol, Result, Security};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use sqlx::{QueryBuilder, Sqlite};
@@ -156,12 +156,14 @@ struct AccountRow {
     address: String,
     display_name: String,
     username: String,
-    imap_host: String,
-    imap_port: i64,
-    imap_security: String,
+    incoming_protocol: String,
+    incoming_host: String,
+    incoming_port: i64,
+    incoming_security: String,
     smtp_host: String,
     smtp_port: i64,
     smtp_security: String,
+    smtp_username: String,
 }
 
 impl From<AccountRow> for MailAccount {
@@ -171,12 +173,14 @@ impl From<AccountRow> for MailAccount {
             address: r.address,
             display_name: r.display_name,
             username: r.username,
-            imap_host: r.imap_host,
-            imap_port: r.imap_port as u16,
-            imap_security: Security::parse(&r.imap_security),
+            incoming_protocol: Protocol::parse(&r.incoming_protocol),
+            incoming_host: r.incoming_host,
+            incoming_port: r.incoming_port as u16,
+            incoming_security: Security::parse(&r.incoming_security),
             smtp_host: r.smtp_host,
             smtp_port: r.smtp_port as u16,
             smtp_security: Security::parse(&r.smtp_security),
+            smtp_username: r.smtp_username,
         }
     }
 }
@@ -251,20 +255,23 @@ impl Db {
         let action = if a.id.is_empty() {
             a.id = Uuid::now_v7().to_string();
             sqlx::query(
-                "INSERT INTO mail_accounts (id, address, display_name, username, imap_host, imap_port,
-                     imap_security, smtp_host, smtp_port, smtp_security, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO mail_accounts (id, address, display_name, username, incoming_protocol,
+                     incoming_host, incoming_port, incoming_security, smtp_host, smtp_port,
+                     smtp_security, smtp_username, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&a.id)
             .bind(&a.address)
             .bind(&a.display_name)
             .bind(&a.username)
-            .bind(&a.imap_host)
-            .bind(a.imap_port as i64)
-            .bind(a.imap_security.as_str())
+            .bind(a.incoming_protocol.as_str())
+            .bind(&a.incoming_host)
+            .bind(a.incoming_port as i64)
+            .bind(a.incoming_security.as_str())
             .bind(&a.smtp_host)
             .bind(a.smtp_port as i64)
             .bind(a.smtp_security.as_str())
+            .bind(&a.smtp_username)
             .bind(now)
             .bind(now)
             .execute(&mut *tx)
@@ -278,20 +285,23 @@ impl Db {
             "mail.account.create"
         } else {
             let res = sqlx::query(
-                "UPDATE mail_accounts SET address = ?, display_name = ?, username = ?, imap_host = ?,
-                     imap_port = ?, imap_security = ?, smtp_host = ?, smtp_port = ?, smtp_security = ?,
-                     updated_at = ?
+                "UPDATE mail_accounts SET address = ?, display_name = ?, username = ?,
+                     incoming_protocol = ?, incoming_host = ?, incoming_port = ?,
+                     incoming_security = ?, smtp_host = ?, smtp_port = ?, smtp_security = ?,
+                     smtp_username = ?, updated_at = ?
                  WHERE id = ?",
             )
             .bind(&a.address)
             .bind(&a.display_name)
             .bind(&a.username)
-            .bind(&a.imap_host)
-            .bind(a.imap_port as i64)
-            .bind(a.imap_security.as_str())
+            .bind(a.incoming_protocol.as_str())
+            .bind(&a.incoming_host)
+            .bind(a.incoming_port as i64)
+            .bind(a.incoming_security.as_str())
             .bind(&a.smtp_host)
             .bind(a.smtp_port as i64)
             .bind(a.smtp_security.as_str())
+            .bind(&a.smtp_username)
             .bind(now)
             .bind(&a.id)
             .execute(&mut *tx)
@@ -749,21 +759,23 @@ impl Db {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn account() -> MailAccount {
+    pub(crate) fn account() -> MailAccount {
         MailAccount {
             id: String::new(),
             address: "sales@example.com".into(),
             display_name: "Sales".into(),
             username: String::new(),
-            imap_host: "mail.example.com".into(),
-            imap_port: 993,
-            imap_security: Security::Tls,
+            incoming_protocol: Protocol::Imap,
+            incoming_host: "mail.example.com".into(),
+            incoming_port: 993,
+            incoming_security: Security::Tls,
             smtp_host: "mail.example.com".into(),
             smtp_port: 465,
             smtp_security: Security::Tls,
+            smtp_username: String::new(),
         }
     }
 

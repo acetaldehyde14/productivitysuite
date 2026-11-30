@@ -86,12 +86,13 @@ async listAccounts() : Promise<Result<AccountStatus[], CmdError>> {
 }
 },
 /**
- * Saves an account. A new password goes to the keychain. If the address
- * changed, the saved password moves to the new keychain name.
+ * Saves an account. Typed passwords go to the keychain. If the address
+ * changed, saved passwords move to the new keychain names. Turning the
+ * separate SMTP login off removes its password.
  */
-async saveAccount(account: MailAccount, password: string | null) : Promise<Result<MailAccount, CmdError>> {
+async saveAccount(account: MailAccount, password: string | null, smtpPassword: string | null) : Promise<Result<MailAccount, CmdError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("save_account", { account, password }) };
+    return { status: "ok", data: await TAURI_INVOKE("save_account", { account, password, smtpPassword }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -106,11 +107,12 @@ async deleteAccount(id: string) : Promise<Result<null, CmdError>> {
 }
 },
 /**
- * Tries IMAP and SMTP logins. Uses the typed password, or the saved one.
+ * Tries the incoming and SMTP logins. Uses typed passwords, or the saved
+ * ones. Sends nothing and changes nothing on the server.
  */
-async testAccount(account: MailAccount, password: string | null) : Promise<Result<ConnectionTest, CmdError>> {
+async testAccount(account: MailAccount, password: string | null, smtpPassword: string | null) : Promise<Result<ConnectionTest, CmdError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("test_account", { account, password }) };
+    return { status: "ok", data: await TAURI_INVOKE("test_account", { account, password, smtpPassword }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -479,7 +481,12 @@ async listModels(ai: AiSettings, localOnly: boolean) : Promise<Result<ModelList,
 
 /** user-defined types **/
 
-export type AccountStatus = { account: MailAccount; hasPassword: boolean; lastSyncAt: number | null; lastError: string | null }
+export type AccountStatus = { account: MailAccount; hasPassword: boolean; 
+/**
+ * Whether the separate SMTP password is saved. False when SMTP uses
+ * the incoming login.
+ */
+hasSmtpPassword: boolean; lastSyncAt: number | null; lastError: string | null }
 /**
  * A name and address from a From, To or Cc header.
  */
@@ -548,11 +555,11 @@ export type Category = "quoteRequest" | "order" | "invoice" | "support" | "suppl
 export type CmdError = { kind: string; message: string }
 export type ConnectionTest = { 
 /**
- * Error text, or none when IMAP works.
+ * Error text, or none when the incoming login (IMAP or POP3) works.
  */
-imapError: string | null; smtpError: string | null; 
+incomingError: string | null; smtpError: string | null; 
 /**
- * Messages in the inbox, when IMAP worked.
+ * Messages in the inbox, when the incoming login worked.
  */
 inboxCount: number | null }
 export type Customer = { 
@@ -652,8 +659,9 @@ export type Job = { id: string; kind: string; payload: JsonValue; status: JobSta
 export type JobStatus = "queued" | "running" | "done" | "failed"
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
- * One mail account on the company's own server. The password is not
- * here. It lives in the keychain under [`MailAccount::secret_name`].
+ * One mail account on the company's own server. Passwords are not
+ * here. They live in the keychain under [`MailAccount::secret_name`] and,
+ * when SMTP has its own login, [`MailAccount::smtp_secret_name`].
  */
 export type MailAccount = { 
 /**
@@ -661,9 +669,15 @@ export type MailAccount = {
  */
 id: string; address: string; displayName: string; 
 /**
- * Login name. Often the same as the address.
+ * Login name for incoming mail. Often the address itself. Kept as
+ * typed, because some servers treat it as case sensitive.
  */
-username: string; imapHost: string; imapPort: number; imapSecurity: Security; smtpHost: string; smtpPort: number; smtpSecurity: Security }
+username: string; incomingProtocol: Protocol; incomingHost: string; incomingPort: number; incomingSecurity: Security; smtpHost: string; smtpPort: number; smtpSecurity: Security; 
+/**
+ * SMTP login name when the outgoing server has its own login and
+ * password. Empty means SMTP uses the incoming login and password.
+ */
+smtpUsername: string }
 export type MailCounts = { inbox: number; unread: number; needsReply: number; untriaged: number }
 /**
  * Which messages a list shows.
@@ -801,6 +815,18 @@ priceCents: number; category: string; leadTimeDays: number; active: boolean }) &
  */
 available: number }
 /**
+ * How the app reads incoming mail.
+ */
+export type Protocol = 
+/**
+ * Folders, flags and push (IDLE). The better choice when offered.
+ */
+"imap" | 
+/**
+ * Inbox only, no flags, checked on a timer. Mail stays on the server.
+ */
+"pop3"
+/**
  * A row that could not be imported, with its spreadsheet row number.
  */
 export type RowProblem = { sheet: string; 
@@ -814,13 +840,19 @@ export type SearchResults = { products: ProductRow[]; customers: CustomerRow[]; 
  */
 export type Security = 
 /**
- * TLS from the first byte. IMAP port 993, SMTP port 465.
+ * TLS from the first byte. IMAP 993, POP3 995, SMTP 465.
  */
 "tls" | 
 /**
- * Plain connection upgraded with STARTTLS. IMAP 143, SMTP 587.
+ * Plain connection upgraded with STARTTLS (STLS for POP3).
+ * IMAP 143, POP3 110, SMTP 587.
  */
-"starttls"
+"starttls" | 
+/**
+ * No encryption at all. The password crosses the network in the
+ * clear. Only for servers that offer nothing better.
+ */
+"none"
 /**
  * User settings that the UI edits. Stored as one JSON row in SQLite.
  * 

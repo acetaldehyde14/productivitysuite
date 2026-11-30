@@ -11,6 +11,7 @@ mod import;
 mod index;
 mod jobs;
 mod mail;
+mod pop3;
 mod settings;
 
 pub use audit::{Actor, AuditEntry};

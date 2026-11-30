@@ -7,10 +7,14 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum Security {
-    /// TLS from the first byte. IMAP port 993, SMTP port 465.
+    /// TLS from the first byte. IMAP 993, POP3 995, SMTP 465.
     Tls,
-    /// Plain connection upgraded with STARTTLS. IMAP 143, SMTP 587.
+    /// Plain connection upgraded with STARTTLS (STLS for POP3).
+    /// IMAP 143, POP3 110, SMTP 587.
     StartTls,
+    /// No encryption at all. The password crosses the network in the
+    /// clear. Only for servers that offer nothing better.
+    None,
 }
 
 impl Security {
@@ -18,19 +22,58 @@ impl Security {
         match self {
             Security::Tls => "tls",
             Security::StartTls => "starttls",
+            Security::None => "none",
         }
     }
 
     pub fn parse(s: &str) -> Self {
         match s {
             "starttls" => Security::StartTls,
+            "none" => Security::None,
             _ => Security::Tls,
         }
     }
 }
 
-/// One mail account on the company's own server. The password is not
-/// here. It lives in the keychain under [`MailAccount::secret_name`].
+/// How the app reads incoming mail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    /// Folders, flags and push (IDLE). The better choice when offered.
+    Imap,
+    /// Inbox only, no flags, checked on a timer. Mail stays on the server.
+    Pop3,
+}
+
+impl Protocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Protocol::Imap => "imap",
+            Protocol::Pop3 => "pop3",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "pop3" => Protocol::Pop3,
+            _ => Protocol::Imap,
+        }
+    }
+
+    /// The usual port for a protocol and security choice.
+    pub fn default_port(self, security: Security) -> u16 {
+        match (self, security) {
+            (Protocol::Imap, Security::Tls) => 993,
+            (Protocol::Imap, _) => 143,
+            (Protocol::Pop3, Security::Tls) => 995,
+            (Protocol::Pop3, _) => 110,
+        }
+    }
+}
+
+/// One mail account on the company's own server. Passwords are not
+/// here. They live in the keychain under [`MailAccount::secret_name`] and,
+/// when SMTP has its own login, [`MailAccount::smtp_secret_name`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MailAccount {
@@ -38,33 +81,58 @@ pub struct MailAccount {
     pub id: String,
     pub address: String,
     pub display_name: String,
-    /// Login name. Often the same as the address.
+    /// Login name for incoming mail. Often the address itself. Kept as
+    /// typed, because some servers treat it as case sensitive.
     pub username: String,
-    pub imap_host: String,
-    pub imap_port: u16,
-    pub imap_security: Security,
+    pub incoming_protocol: Protocol,
+    pub incoming_host: String,
+    pub incoming_port: u16,
+    pub incoming_security: Security,
     pub smtp_host: String,
     pub smtp_port: u16,
     pub smtp_security: Security,
+    /// SMTP login name when the outgoing server has its own login and
+    /// password. Empty means SMTP uses the incoming login and password.
+    pub smtp_username: String,
 }
 
 impl MailAccount {
-    /// Keychain entry that holds this account's password.
+    /// Keychain entry that holds the incoming mail password.
     pub fn secret_name(&self) -> String {
         format!("mail:{}", self.address.trim().to_lowercase())
+    }
+
+    /// Keychain entry for the separate SMTP password.
+    pub fn smtp_secret_name(&self) -> String {
+        format!("smtp:{}", self.address.trim().to_lowercase())
+    }
+
+    /// True when SMTP logs in with its own name and password.
+    pub fn smtp_separate_login(&self) -> bool {
+        !self.smtp_username.trim().is_empty()
+    }
+
+    /// The name SMTP logs in with.
+    pub fn smtp_login(&self) -> &str {
+        if self.smtp_separate_login() {
+            &self.smtp_username
+        } else {
+            &self.username
+        }
     }
 
     /// Trims the text fields and checks the values before saving.
     pub fn normalized(&self) -> Result<Self> {
         let mut a = self.clone();
+        a.username = a.username.trim().to_string();
+        if a.username.is_empty() {
+            a.username = a.address.trim().to_string();
+        }
         a.address = a.address.trim().to_lowercase();
         a.display_name = a.display_name.trim().to_string();
-        a.username = a.username.trim().to_string();
-        a.imap_host = a.imap_host.trim().to_lowercase();
+        a.incoming_host = a.incoming_host.trim().to_lowercase();
         a.smtp_host = a.smtp_host.trim().to_lowercase();
-        if a.username.is_empty() {
-            a.username = a.address.clone();
-        }
+        a.smtp_username = a.smtp_username.trim().to_string();
 
         let parts: Vec<&str> = a.address.split('@').collect();
         if parts.len() != 2 || parts[0].is_empty() || !parts[1].contains('.') {
@@ -75,7 +143,7 @@ impl MailAccount {
                 "the email address has a space or slash in it".into(),
             ));
         }
-        for (label, host) in [("IMAP", &a.imap_host), ("SMTP", &a.smtp_host)] {
+        for (label, host) in [("incoming", &a.incoming_host), ("SMTP", &a.smtp_host)] {
             let ok = !host.is_empty()
                 && host
                     .chars()
@@ -84,8 +152,13 @@ impl MailAccount {
                 return Err(Error::Invalid(format!("enter a valid {label} server name")));
             }
         }
-        if a.imap_port == 0 || a.smtp_port == 0 {
+        if a.incoming_port == 0 || a.smtp_port == 0 {
             return Err(Error::Invalid("ports must be between 1 and 65535".into()));
+        }
+        for name in [&a.username, &a.smtp_username] {
+            if name.chars().any(|c| c.is_control() || c == ' ') {
+                return Err(Error::Invalid("a login name has a space in it".into()));
+            }
         }
         Ok(a)
     }
@@ -101,12 +174,14 @@ mod tests {
             address: " Sales@Example.com ".into(),
             display_name: "Sales".into(),
             username: String::new(),
-            imap_host: "Mail.Example.com".into(),
-            imap_port: 993,
-            imap_security: Security::Tls,
+            incoming_protocol: Protocol::Imap,
+            incoming_host: "Mail.Example.com".into(),
+            incoming_port: 993,
+            incoming_security: Security::Tls,
             smtp_host: "mail.example.com".into(),
             smtp_port: 587,
             smtp_security: Security::StartTls,
+            smtp_username: String::new(),
         }
     }
 
@@ -114,9 +189,23 @@ mod tests {
     fn normalizes_and_defaults_username() {
         let a = sample().normalized().unwrap();
         assert_eq!(a.address, "sales@example.com");
-        assert_eq!(a.username, "sales@example.com");
-        assert_eq!(a.imap_host, "mail.example.com");
+        // Kept as typed: some servers check the case.
+        assert_eq!(a.username, "Sales@Example.com");
+        assert_eq!(a.incoming_host, "mail.example.com");
         assert_eq!(a.secret_name(), "mail:sales@example.com");
+        assert_eq!(a.smtp_secret_name(), "smtp:sales@example.com");
+        assert!(!a.smtp_separate_login());
+        assert_eq!(a.smtp_login(), "Sales@Example.com");
+    }
+
+    #[test]
+    fn separate_smtp_login() {
+        let mut a = sample();
+        a.smtp_username = " relay@host.example.net ".into();
+        let a = a.normalized().unwrap();
+        assert!(a.smtp_separate_login());
+        assert_eq!(a.smtp_login(), "relay@host.example.net");
+        assert_eq!(a.username, "Sales@Example.com");
     }
 
     #[test]
@@ -126,19 +215,29 @@ mod tests {
         assert!(a.normalized().is_err());
 
         let mut a = sample();
-        a.imap_host = "mail example.com".into();
+        a.incoming_host = "mail example.com".into();
         assert!(a.normalized().is_err());
 
         let mut a = sample();
         a.smtp_port = 0;
         assert!(a.normalized().is_err());
+
+        let mut a = sample();
+        a.smtp_username = "two words".into();
+        assert!(a.normalized().is_err());
     }
 
     #[test]
-    fn security_round_trips() {
-        for s in [Security::Tls, Security::StartTls] {
+    fn enums_round_trip() {
+        for s in [Security::Tls, Security::StartTls, Security::None] {
             assert_eq!(Security::parse(s.as_str()), s);
         }
+        for p in [Protocol::Imap, Protocol::Pop3] {
+            assert_eq!(Protocol::parse(p.as_str()), p);
+        }
+        assert_eq!(Protocol::Pop3.default_port(Security::Tls), 995);
+        assert_eq!(Protocol::Pop3.default_port(Security::None), 110);
+        assert_eq!(Protocol::Imap.default_port(Security::StartTls), 143);
     }
 }
 
