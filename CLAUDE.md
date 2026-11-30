@@ -45,7 +45,7 @@ Full plan and system design: https://claude.ai/artifact/Acv2HoeD6CoYZsqfvK5NdT
 | `crates/store` | `ps-store` | SQLite (`sqlx`), migrations, settings, audit log, durable job queue and `Worker` |
 | `crates/vault` | `ps-vault` | `Vault` trait, `KeyringVault` (OS keychain), `MemoryVault` for tests |
 | `crates/mail` | `ps-mail` | IMAP connect (TLS or STARTTLS), inbox sync, IDLE watcher, SMTP login check, MIME parsing, HTML sanitizer, raw `.eml` store |
-| `crates/llm` | `ps-llm` | `Provider` trait, `OpenAiCompatible` (OpenAI and self hosted), `Ollama`, `from_settings`, `extract_json` |
+| `crates/llm` | `ps-llm` | `Provider` trait, `Anthropic` (native Claude API), `OpenAiCompatible` (OpenAI, xAI Grok, Z.ai GLM and self hosted), `Ollama`, `from_settings`, `list_models`, `extract_json` |
 | `crates/agent` | `ps-agent` | Triage of new mail and the daily digest. Prompts treat mail as JSON data |
 | `app/src-tauri` | `ps-app` | Tauri 2 shell. `services.rs` wires job handlers, two workers, IDLE watchers and timers |
 | `app/src` | | React 19, TypeScript, Tailwind 4, TanStack Query, lucide icons |
@@ -125,7 +125,7 @@ CI runs all of the above on Linux, Windows and macOS.
 | 2 | Customers, products, stock, price rules, AI mapped spreadsheet import, folder indexing, hybrid search | Next |
 | 3 | Quote drafts: extraction, product matching, tool loop, review queue, approve and send, quote PDF | |
 | 4 | Invoices: drafts, numbering, GST, PDF, learn from approved replies | |
-| 5 | More providers: OAuth, POP3, several accounts, native Anthropic and Gemini, built in local models, OCR | |
+| 5 | More providers: OAuth, POP3, several accounts, Gemini, built in local models, OCR. (Claude, OpenAI, Grok and Z.ai are in already) | |
 | 6 | Installers, signing, auto updates, backups | |
 
 Phases 0 to 3 are the MVP.

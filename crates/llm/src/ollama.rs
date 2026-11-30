@@ -56,6 +56,21 @@ impl Provider for Ollama {
             .map(str::to_string)
             .ok_or_else(|| Error::Ai(format!("{} sent an empty reply", self.base)))
     }
+
+    async fn models(&self) -> Result<Vec<String>> {
+        let res = self
+            .client
+            .get(format!("{}/api/tags", self.base))
+            .send()
+            .await
+            .map_err(|e| http_err(&self.base, e))?;
+        let status = res.status();
+        let text = res.text().await.map_err(|e| http_err(&self.base, e))?;
+        if !status.is_success() {
+            return Err(status_err(&self.base, status, &text));
+        }
+        crate::ids(&text, "models", "name", &self.base)
+    }
 }
 
 #[cfg(test)]
@@ -86,6 +101,20 @@ mod tests {
                 .unwrap(),
             "{}"
         );
+    }
+
+    #[tokio::test]
+    async fn lists_installed_models() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/tags"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "models": [{ "name": "qwen2.5:7b" }, { "name": "llama3.2:3b" }]
+            })))
+            .mount(&server)
+            .await;
+        let p = Ollama::new(server.uri(), String::new()).unwrap();
+        assert_eq!(p.models().await.unwrap(), ["qwen2.5:7b", "llama3.2:3b"]);
     }
 
     #[tokio::test]

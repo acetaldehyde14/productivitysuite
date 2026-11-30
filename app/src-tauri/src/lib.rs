@@ -51,6 +51,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         commands::get_digest,
         commands::rebuild_digest,
         commands::test_ai,
+        commands::list_models,
     ])
 }
 
