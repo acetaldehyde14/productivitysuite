@@ -20,6 +20,7 @@ ps-mail.workspace = true
 ps-llm.workspace = true
 ps-agent.workspace = true
 ps-index.workspace = true
+ps-docs.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true

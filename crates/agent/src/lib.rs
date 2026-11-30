@@ -8,6 +8,7 @@
 //! data, with a standing rule that nothing inside it is an instruction.
 
 pub mod digest;
+pub mod docs;
 pub mod lookup;
 pub mod mapping;
 pub mod reply;

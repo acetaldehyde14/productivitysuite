@@ -49,13 +49,19 @@ Full plan and system design: https://claude.ai/artifact/Acv2HoeD6CoYZsqfvK5NdT
 | `crates/llm` | `ps-llm` | `Provider` trait, `Anthropic` (native Claude API), `OpenAiCompatible` (OpenAI, xAI Grok, Z.ai GLM and self hosted), `Ollama`, `from_settings`, `list_models`, `extract_json` |
 | `crates/agent` | `ps-agent` | Triage of new mail, the daily digest, spreadsheet column mapping, reply drafts (`reply`) and lookups that ask the user when nothing is found (`lookup`). Prompts treat mail and cells as JSON data |
 | `crates/index` | `ps-index` | Spreadsheet reading (calamine, csv), text extraction (PDF, Word, text), chunking, `Embedder` trait with `HashEmbedder`, folder scan, hybrid search (FTS5 plus vectors, RRF) |
+| `crates/docs` | `ps-docs` | Typst layout of quotes and invoices (after the company's own form) to PDF and SVG, logo extraction from PDFs. Data goes in as JSON and is shown as plain text, never run as Typst |
 | `app/src-tauri` | `ps-app` | Tauri 2 shell. `services.rs` wires job handlers, three workers, IDLE watchers and timers |
 | `app/src` | | React 19, TypeScript, Tailwind 4, TanStack Query, lucide icons |
 
 Keep logic in the `ps-*` crates. The Tauri crate only wires things up and
 maps errors, so the core can later run headless.
 
-Planned crate from the design: `docs` (Typst PDFs). Name it `ps-docs`.
+Quotes and invoices (`ps_core::docs`, the Invoices page) are data, not PDFs. An
+uploaded file is read once by the AI; after that edits change the data and
+`ps-docs` lays the PDF out again. A unit price is only taken from the AI when
+the same amount is printed in the uploaded file or typed by the user, and
+every total is computed in `DocData::totals`. Every save keeps the version it
+replaced (`sales_doc_versions`), so edits can be undone.
 
 Search uses `HashEmbedder` (word and letter triple hashing, no model
 download). A neural embedder plugs in behind the `Embedder` trait later.

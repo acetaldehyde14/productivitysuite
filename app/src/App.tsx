@@ -5,6 +5,7 @@ import {
   CheckCheck,
   FileCheck2,
   FolderSearch,
+  Receipt,
   Inbox,
   Reply,
   Search,
@@ -20,6 +21,7 @@ import { ago, mod } from "./lib/format";
 import { NavContext, useNav, type Nav, type Page } from "./lib/nav";
 import { CustomersPage } from "./pages/Customers";
 import { FilesPage } from "./pages/Files";
+import { InvoicesPage } from "./pages/Invoices";
 import { ImportPage } from "./pages/Import";
 import { InboxPage } from "./pages/Inbox";
 import { InventoryPage } from "./pages/Inventory";
@@ -66,6 +68,7 @@ export default function App() {
           {page === "inventory" && <InventoryPage />}
           {page === "customers" && <CustomersPage />}
           {page === "files" && <FilesPage />}
+          {page === "invoices" && <InvoicesPage />}
           {page === "import" && <ImportPage />}
           {page === "settings" && <SettingsPage />}
           {page === "system" && <SystemPage />}
@@ -118,6 +121,7 @@ function Sidebar() {
         <NavItem page="review" icon={<FileCheck2 size={15} />} label="Review" count={(review.data?.drafts ?? 0) + (review.data?.openQuestions ?? 0)} strong />
         <NavItem page="inventory" icon={<Boxes size={15} />} label="Inventory" count={business.data?.products} />
         <NavItem page="customers" icon={<Users size={15} />} label="Customers" count={business.data?.customers} />
+        <NavItem page="invoices" icon={<Receipt size={15} />} label="Invoices" />
         <NavItem page="files" icon={<FolderSearch size={15} />} label="Files" />
       </div>
 

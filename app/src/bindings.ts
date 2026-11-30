@@ -168,6 +168,125 @@ async openMailLink(url: string) : Promise<Result<null, CmdError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async listDocs() : Promise<Result<DocSummary[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_docs") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getDoc(id: string) : Promise<Result<DocView, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_doc", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The pages as SVG, laid out exactly as the PDF will be. With `data`, a
+ * proposed version is shown instead of the saved one.
+ */
+async docPages(id: string, data: DocData | null) : Promise<Result<string[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("doc_pages", { id, data }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Reads a quote or invoice from a PDF, Word or text file with the AI.
+ * Prices are only kept when printed in the file; see `ps_agent::docs`.
+ */
+async importDoc(path: string) : Promise<Result<DocImport, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_doc", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Asks the AI what to change. Nothing is saved.
+ */
+async proposeDocEdit(id: string, instruction: string) : Promise<Result<DocProposal, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("propose_doc_edit", { id, instruction }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Saves an edit the user applied. Returns the new version.
+ */
+async applyDocEdit(id: string, data: DocData, baseVersion: number, change: string) : Promise<Result<number, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("apply_doc_edit", { id, data, baseVersion, change }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async undoDoc(id: string) : Promise<Result<number, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("undo_doc", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setDocSample(id: string, isSample: boolean) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_doc_sample", { id, isSample }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * A new document from a sample or another document.
+ */
+async copyDoc(id: string) : Promise<Result<string, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("copy_doc", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deleteDoc(id: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_doc", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Sets the logo from a PNG or JPEG file the user picked, or removes it.
+ */
+async setDocLogo(id: string, path: string | null) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_doc_logo", { id, path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Writes the PDF to the path the user picked in the save dialog.
+ */
+async saveDocPdf(id: string, path: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_doc_pdf", { id, path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async mailCounts() : Promise<Result<MailCounts, CmdError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("mail_counts") };
@@ -713,6 +832,11 @@ model: string }
 export type AnswerFact = { questionId: string; question: string; answer: string; answeredAt: number }
 export type AppInfo = { version: string; dataDir: string; database: string }
 /**
+ * The result of applying edits: the new data, what changed in words, and
+ * anything the user should check.
+ */
+export type Applied = { data: DocData; changes: string[]; warnings: string[] }
+/**
  * What the reader shows about an attachment. Opening attachments comes in
  * a later phase, through an indexed id and never a raw path.
  */
@@ -800,6 +924,66 @@ export type DigestItem = { messageId: string; priority: number; category: Catego
  * Whole days since the message arrived.
  */
 ageDays: number }
+export type DocData = { kind: DocKind; 
+/**
+ * The company sending the document: name, then address lines.
+ */
+company: Party; 
+/**
+ * ISO date, `YYYY-MM-DD`.
+ */
+date: string; customer: Party; attn: string; number: string; 
+/**
+ * ISO 4217 code, such as EUR or SGD.
+ */
+currency: string; 
+/**
+ * Payment terms, validity, lead time and the like, in order.
+ */
+info: InfoRow[]; 
+/**
+ * The line above the table, such as "We are pleased to quote the following."
+ */
+intro: string; lines: DocLine[]; 
+/**
+ * GST in basis points (9% is 900). `None` shows no GST line.
+ */
+gstRateBp: number | null; notes: string; 
+/**
+ * Bottom right, such as "Submitted by Alex Tan".
+ */
+footer: string }
+/**
+ * What uploading a file made, and what to check.
+ */
+export type DocImport = { id: string; warnings: string[]; foundLogo: boolean }
+export type DocKind = "quote" | "invoice"
+export type DocLine = { partNo: string; description: string; qty: number; uom: string; 
+/**
+ * Minor units (cents) of the document currency.
+ */
+unitPrice: number }
+/**
+ * A proposed edit and the version it was made from.
+ */
+export type DocProposal = { proposal: Proposal; totals: Totals; baseVersion: number }
+/**
+ * What the document list shows.
+ */
+export type DocSummary = { id: string; kind: DocKind; title: string; isSample: boolean; version: number; hasLogo: boolean; sourceName: string; updatedAt: number }
+export type DocVersion = { version: number; change: string; at: number }
+/**
+ * One document with its Rust computed totals.
+ */
+export type DocView = { doc: Document; totals: Totals }
+/**
+ * One document with its data.
+ */
+export type Document = { summary: DocSummary; data: DocData; 
+/**
+ * What each earlier version was, newest first.
+ */
+history: DocVersion[] }
 export type DocumentInfo = { id: string; rootId: string; relPath: string; name: string; ext: string; size: number; modifiedAt: number; status: string; error: string | null; chunkCount: number; indexedAt: number }
 /**
  * The parts of a draft the user can change.
@@ -880,6 +1064,10 @@ export type ImportReport = { productsCreated: number; productsUpdated: number; c
  */
 problems: RowProblem[] }
 export type IndexRoot = { id: string; path: string; lastScanAt: number | null; lastError: string | null; documents: number; chunks: number; errors: number }
+/**
+ * One label and value in the details block, such as "Payment: 30 days NET".
+ */
+export type InfoRow = { label: string; value: string }
 export type Job = { id: string; kind: string; payload: JsonValue; status: JobStatus; attempts: number; maxAttempts: number; runAfter: number; lastError: string | null; createdAt: number }
 export type JobStatus = "queued" | "running" | "done" | "failed"
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
@@ -1018,6 +1206,10 @@ export type ModelList = { models: string[];
  * Why the provider's own list could not load. Suggestions still come back.
  */
 error: string | null }
+/**
+ * A company or customer: a name and address lines.
+ */
+export type Party = { name: string; lines: string[] }
 export type PriceQuote = { qty: number; listPriceCents: number; unitPriceCents: number; 
 /**
  * `unit_price_cents * qty`, before GST.
@@ -1107,6 +1299,14 @@ priceCents: number; category: string; leadTimeDays: number; active: boolean }) &
  * On hand less reserved, over all locations.
  */
 available: number }
+/**
+ * A proposed edit, for the user to apply or discard.
+ */
+export type Proposal = { applied: Applied; 
+/**
+ * The model's one line answer.
+ */
+reply: string }
 /**
  * How the app reads incoming mail.
  */
@@ -1241,6 +1441,10 @@ export type StockLevel = { location: string; onHand: number;
  */
 reserved: number }
 export type StockMovement = { id: string; location: string; change: number; reason: string; reference: string | null; at: number }
+/**
+ * Totals, all computed in Rust.
+ */
+export type Totals = { lineTotals: number[]; subtotal: number; gst: number; total: number }
 /**
  * The AI's verdict on one message.
  */

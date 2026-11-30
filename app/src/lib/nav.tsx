@@ -9,6 +9,7 @@ export type Page =
   | "inventory"
   | "customers"
   | "files"
+  | "invoices"
   | "import"
   | "settings"
   | "system";

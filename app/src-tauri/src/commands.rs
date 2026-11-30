@@ -1332,3 +1332,275 @@ pub async fn list_drives() -> CmdResult<Vec<Drive>> {
             message: format!("listing drives failed: {e}"),
         })
 }
+
+// ---- quotes and invoices ----
+
+/// One document with its Rust computed totals.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DocView {
+    pub doc: ps_store::Document,
+    pub totals: ps_core::Totals,
+}
+
+/// What uploading a file made, and what to check.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DocImport {
+    pub id: String,
+    pub warnings: Vec<String>,
+    pub found_logo: bool,
+}
+
+/// A proposed edit and the version it was made from.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DocProposal {
+    pub proposal: ps_agent::docs::Proposal,
+    pub totals: ps_core::Totals,
+    #[specta(type = f64)]
+    pub base_version: i64,
+}
+
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+fn blocking_err(e: impl std::fmt::Display) -> CmdError {
+    CmdError {
+        kind: "io".into(),
+        message: format!("background task failed: {e}"),
+    }
+}
+
+/// Reads a picture file for a logo.
+fn read_logo(path: &str) -> CmdResult<ps_store::Logo> {
+    let lower = path.to_ascii_lowercase();
+    let mime = if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else {
+        return Err(ps_core::Error::Invalid("pick a PNG or JPEG picture".into()).into());
+    };
+    let bytes = std::fs::read(path).map_err(ps_core::Error::from)?;
+    Ok(ps_store::Logo {
+        bytes,
+        mime: mime.into(),
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_docs(state: State<'_, AppState>) -> CmdResult<Vec<ps_store::DocSummary>> {
+    Ok(state.db.list_docs().await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_doc(state: State<'_, AppState>, id: String) -> CmdResult<DocView> {
+    let doc = state.db.doc(&id).await?;
+    let totals = doc.data.totals()?;
+    Ok(DocView { doc, totals })
+}
+
+/// The pages as SVG, laid out exactly as the PDF will be. With `data`, a
+/// proposed version is shown instead of the saved one.
+#[tauri::command]
+#[specta::specta]
+pub async fn doc_pages(
+    state: State<'_, AppState>,
+    id: String,
+    data: Option<ps_core::DocData>,
+) -> CmdResult<Vec<String>> {
+    let data = match data {
+        Some(d) => d,
+        None => state.db.doc(&id).await?.data,
+    };
+    let logo = state.db.document_logo(&id).await?;
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        ps_docs::render(
+            &data,
+            logo.as_ref().map(|l| (l.bytes.as_slice(), l.mime.as_str())),
+            ps_docs::Output::Svg,
+        )
+    })
+    .await
+    .map_err(blocking_err)??;
+    match out {
+        ps_docs::Rendered::Svg(pages) => Ok(pages),
+        ps_docs::Rendered::Pdf(_) => unreachable!("asked for SVG"),
+    }
+}
+
+/// Reads a quote or invoice from a PDF, Word or text file with the AI.
+/// Prices are only kept when printed in the file; see `ps_agent::docs`.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_doc(state: State<'_, AppState>, path: String) -> CmdResult<DocImport> {
+    let p = services::provider(&state.db, &state.vault)
+        .await?
+        .ok_or_else(no_ai)?;
+    let file = std::path::PathBuf::from(&path);
+    let ext = file
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "pdf" | "docx" | "txt") {
+        return Err(ps_core::Error::Invalid("pick a PDF, Word (.docx) or text file".into()).into());
+    }
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (text, logo) = tauri::async_runtime::spawn_blocking(move || -> ps_core::Result<_> {
+        let bytes = std::fs::read(&file)?;
+        if bytes.len() as u64 > ps_index::extract::MAX_FILE_BYTES {
+            return Err(ps_core::Error::Invalid("the file is too large".into()));
+        }
+        let pages =
+            ps_index::extract::extract(&file, &ext, &bytes).map_err(ps_core::Error::Invalid)?;
+        let text = pages
+            .into_iter()
+            .map(|p| p.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let logo = (ext == "pdf")
+            .then(|| ps_docs::logo::extract(&bytes))
+            .flatten()
+            .map(|p| ps_store::Logo {
+                bytes: p.bytes,
+                mime: p.mime.into(),
+            });
+        Ok((text, logo))
+    })
+    .await
+    .map_err(blocking_err)??;
+    let currency = state.db.settings().await?.currency;
+    let read = ps_agent::docs::read_document(p.as_ref(), &text, &today(), &currency).await?;
+    let found_logo = logo.is_some();
+    let id = state
+        .db
+        .create_document(&read.data, logo, &name, false, &format!("Read from {name}"))
+        .await?;
+    Ok(DocImport {
+        id,
+        warnings: read.warnings,
+        found_logo,
+    })
+}
+
+/// Asks the AI what to change. Nothing is saved.
+#[tauri::command]
+#[specta::specta]
+pub async fn propose_doc_edit(
+    state: State<'_, AppState>,
+    id: String,
+    instruction: String,
+) -> CmdResult<DocProposal> {
+    let p = services::provider(&state.db, &state.vault)
+        .await?
+        .ok_or_else(no_ai)?;
+    let doc = state.db.doc(&id).await?;
+    let proposal =
+        ps_agent::docs::propose_edit(p.as_ref(), &doc.data, &instruction, &today()).await?;
+    let totals = proposal.applied.data.totals()?;
+    Ok(DocProposal {
+        proposal,
+        totals,
+        base_version: doc.summary.version,
+    })
+}
+
+/// Saves an edit the user applied. Returns the new version.
+#[tauri::command]
+#[specta::specta]
+pub async fn apply_doc_edit(
+    state: State<'_, AppState>,
+    id: String,
+    data: ps_core::DocData,
+    base_version: f64,
+    change: String,
+) -> CmdResult<f64> {
+    let change = change.trim();
+    let change = if change.is_empty() { "Edited" } else { change };
+    let v = state
+        .db
+        .update_document(&id, &data, base_version as i64, change)
+        .await?;
+    Ok(v as f64)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn undo_doc(state: State<'_, AppState>, id: String) -> CmdResult<f64> {
+    Ok(state.db.undo_document(&id).await? as f64)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_doc_sample(
+    state: State<'_, AppState>,
+    id: String,
+    is_sample: bool,
+) -> CmdResult<()> {
+    Ok(state.db.set_document_sample(&id, is_sample).await?)
+}
+
+/// A new document from a sample or another document.
+#[tauri::command]
+#[specta::specta]
+pub async fn copy_doc(state: State<'_, AppState>, id: String) -> CmdResult<String> {
+    Ok(state.db.copy_document(&id).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_doc(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    Ok(state.db.delete_document(&id).await?)
+}
+
+/// Sets the logo from a PNG or JPEG file the user picked, or removes it.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_doc_logo(
+    state: State<'_, AppState>,
+    id: String,
+    path: Option<String>,
+) -> CmdResult<()> {
+    let logo = match path {
+        Some(p) => Some(
+            tauri::async_runtime::spawn_blocking(move || read_logo(&p))
+                .await
+                .map_err(blocking_err)??,
+        ),
+        None => None,
+    };
+    Ok(state.db.set_document_logo(&id, logo).await?)
+}
+
+/// Writes the PDF to the path the user picked in the save dialog.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_doc_pdf(state: State<'_, AppState>, id: String, path: String) -> CmdResult<()> {
+    if !path.to_ascii_lowercase().ends_with(".pdf") {
+        return Err(ps_core::Error::Invalid("save the file with a .pdf name".into()).into());
+    }
+    let doc = state.db.doc(&id).await?;
+    let logo = state.db.document_logo(&id).await?;
+    tauri::async_runtime::spawn_blocking(move || -> ps_core::Result<()> {
+        let out = ps_docs::render(
+            &doc.data,
+            logo.as_ref().map(|l| (l.bytes.as_slice(), l.mime.as_str())),
+            ps_docs::Output::Pdf,
+        )?;
+        let ps_docs::Rendered::Pdf(bytes) = out else {
+            unreachable!("asked for a PDF")
+        };
+        std::fs::write(&path, bytes)?;
+        Ok(())
+    })
+    .await
+    .map_err(blocking_err)??;
+    Ok(())
+}

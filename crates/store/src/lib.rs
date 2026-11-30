@@ -7,6 +7,7 @@
 mod audit;
 mod business;
 mod db;
+mod documents;
 mod drafts;
 mod import;
 mod index;
@@ -20,6 +21,7 @@ pub use business::{
     domain_of, BusinessCounts, CustomerRow, ProductQuery, ProductRow, StockMovement, FREE_MAIL,
 };
 pub use db::Db;
+pub use documents::{DocSummary, DocVersion, Document, Logo};
 pub use drafts::{DraftContent, NewDraft, Question, ReplyDraft, ReplyHeaders, ReviewCounts};
 pub use import::{ImportReport, SheetRecords};
 pub use index::{

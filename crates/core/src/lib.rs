@@ -6,6 +6,7 @@
 
 pub mod ai;
 pub mod business;
+pub mod docs;
 pub mod error;
 pub mod import;
 pub mod mail;
@@ -18,6 +19,7 @@ pub mod settings;
 
 pub use ai::{AiProvider, AiSettings};
 pub use business::{Customer, PriceRule, PriceTier, Product, StockLevel};
+pub use docs::{DocData, DocKind, DocLine, EditOp, InfoRow, Party, Totals};
 pub use error::{Error, Result};
 pub use mail::{Address, AttachmentInfo, Category, MailAccount, Protocol, Security};
 pub use paths::AppPaths;

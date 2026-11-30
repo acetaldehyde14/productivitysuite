@@ -1,0 +1,20 @@
+[package]
+name = "ps-docs"
+description = "Lays out quotes and invoices with Typst, as PDF and SVG, and reads logos out of PDFs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ps-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+typst = "=0.13.1"
+typst-pdf = "=0.13.1"
+typst-svg = "=0.13.1"
+# System fonts (Times New Roman and Arial on Windows) plus Typst's own
+# fonts as a fallback. No package downloads, so no network or OpenSSL.
+typst-kit = { version = "=0.13.1", default-features = false, features = ["fonts", "embed-fonts"] }
+lopdf = "0.36"
+png = "0.18"
