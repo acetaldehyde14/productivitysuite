@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/store", "crates/vault", "crates/mail", "crates/llm", "crates/agent", "app/src-tauri"]
+members = ["crates/core", "crates/store", "crates/vault", "crates/mail", "crates/llm", "crates/agent", "crates/index", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +15,7 @@ ps-vault = { path = "crates/vault" }
 ps-mail = { path = "crates/mail" }
 ps-llm = { path = "crates/llm" }
 ps-agent = { path = "crates/agent" }
+ps-index = { path = "crates/index" }
 
 anyhow = "1"
 thiserror = "2"

@@ -1,8 +1,27 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCheck, CornerDownLeft, Inbox, Mail, RefreshCw, Reply, Search, Settings, Sparkles, Sun, Terminal } from "lucide-react";
+import {
+  Boxes,
+  CheckCheck,
+  CornerDownLeft,
+  FileSpreadsheet,
+  FileText,
+  FolderSearch,
+  Inbox,
+  Mail,
+  Package,
+  RefreshCw,
+  Reply,
+  Search,
+  Settings,
+  Sparkles,
+  Sun,
+  Terminal,
+  User,
+  Users,
+} from "lucide-react";
 import { api, unwrap } from "../api";
-import { senderName, shortDate } from "../lib/format";
+import { money, qty, senderName, shortDate } from "../lib/format";
 import { useNav, type Page } from "../lib/nav";
 import { cx, Kbd } from "./ui";
 
@@ -23,6 +42,12 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     queryFn: () => unwrap(api.listMessages({ view: "inbox", category: null, search, limit: 6, offset: 0 })),
     enabled: search.length >= 2,
   });
+  const business = useQuery({
+    queryKey: ["search", search, "palette"],
+    queryFn: () => unwrap(api.searchAll(search, 4)),
+    enabled: search.length >= 2,
+  });
+  const openDoc = useMutation({ mutationFn: (id: string) => unwrap(api.openDocument(id)) });
 
   const sync = useMutation({ mutationFn: () => unwrap(api.syncNow()) });
   const digest = useMutation({
@@ -37,10 +62,14 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       { id: "inbox", group: "Go to", label: "Inbox", icon: <Inbox size={15} />, run: go("inbox") },
       { id: "reply", group: "Go to", label: "Needs reply", icon: <Reply size={15} />, run: go("needsReply") },
       { id: "done", group: "Go to", label: "Done", icon: <CheckCheck size={15} />, run: go("done") },
+      { id: "inventory", group: "Go to", label: "Inventory", icon: <Boxes size={15} />, run: go("inventory") },
+      { id: "customers", group: "Go to", label: "Customers", icon: <Users size={15} />, run: go("customers") },
+      { id: "files", group: "Go to", label: "Files and search", icon: <FolderSearch size={15} />, run: go("files") },
       { id: "settings", group: "Go to", label: "Settings", icon: <Settings size={15} />, run: go("settings") },
       { id: "system", group: "Go to", label: "System", icon: <Terminal size={15} />, run: go("system") },
       { id: "sync", group: "Actions", label: "Check for new mail", icon: <RefreshCw size={15} />, run: () => sync.mutate() },
       { id: "digest", group: "Actions", label: "Rebuild today's digest", icon: <Sparkles size={15} />, run: () => digest.mutate() },
+      { id: "import", group: "Actions", label: "Import a spreadsheet", icon: <FileSpreadsheet size={15} />, run: go("import") },
     ];
     const needle = search.toLowerCase();
     const filtered = needle ? all.filter((i) => i.label.toLowerCase().includes(needle)) : all;
@@ -52,8 +81,33 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       icon: <Mail size={15} />,
       run: () => nav.go(m.handled ? "done" : "inbox", m.id),
     }));
-    return [...mail, ...filtered];
-  }, [search, results.data, nav, sync, digest]);
+    const b = business.data;
+    const products: Item[] = (b?.products ?? []).map((p) => ({
+      id: `p:${p.id}`,
+      group: "Products",
+      label: `${p.sku}  ${p.name}`,
+      hint: `${money(p.priceCents)} · ${qty(p.available)} ${p.unit}`,
+      icon: <Package size={15} />,
+      run: () => nav.go("inventory", p.id),
+    }));
+    const customers: Item[] = (b?.customers ?? []).map((c) => ({
+      id: `c:${c.id}`,
+      group: "Customers",
+      label: c.company || c.name,
+      hint: c.email,
+      icon: <User size={15} />,
+      run: () => nav.go("customers", c.id),
+    }));
+    const files: Item[] = (b?.files ?? []).map((f) => ({
+      id: `f:${f.chunkId}`,
+      group: "Files",
+      label: f.name,
+      hint: f.page != null ? `page ${f.page}` : f.relPath,
+      icon: <FileText size={15} />,
+      run: () => openDoc.mutate(f.documentId),
+    }));
+    return [...products, ...customers, ...mail, ...files, ...filtered];
+  }, [search, results.data, business.data, nav, sync, digest, openDoc]);
 
   useEffect(() => setActive(0), [search, items.length]);
 
@@ -93,7 +147,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
             ref={input}
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search mail or type a command"
+            placeholder="Search mail, products, customers and files, or type a command"
             className="h-12 flex-1 bg-transparent text-[14px] outline-none placeholder:text-muted"
             aria-label="Search"
           />

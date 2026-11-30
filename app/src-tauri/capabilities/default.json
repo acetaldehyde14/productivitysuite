@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the main window. App commands are allowed by default; no plugins yet.",
+  "description": "Permissions for the main window. App commands are allowed by default. The UI may show the system file picker; it cannot open files or URLs itself.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:allow-open"]
 }

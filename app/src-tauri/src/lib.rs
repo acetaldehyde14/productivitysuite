@@ -51,6 +51,34 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         commands::get_digest,
         commands::rebuild_digest,
         commands::test_ai,
+        commands::business_counts,
+        commands::list_customers,
+        commands::get_customer,
+        commands::save_customer,
+        commands::delete_customer,
+        commands::customer_for_email,
+        commands::list_products,
+        commands::get_product,
+        commands::save_product,
+        commands::delete_product,
+        commands::set_stock,
+        commands::list_categories,
+        commands::list_tiers,
+        commands::save_tier,
+        commands::delete_tier,
+        commands::list_price_rules,
+        commands::save_price_rule,
+        commands::delete_price_rule,
+        commands::price_check,
+        commands::preview_import,
+        commands::run_import,
+        commands::list_index_roots,
+        commands::add_index_root,
+        commands::remove_index_root,
+        commands::rescan_index,
+        commands::list_documents,
+        commands::open_document,
+        commands::search_all,
         commands::list_models,
     ])
 }
@@ -77,6 +105,8 @@ pub fn run() {
     export_bindings(BINDINGS_PATH);
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
@@ -97,10 +127,12 @@ pub fn run() {
                 jobs: jobs.clone(),
                 vault: vault.clone(),
                 mail_dir: paths.mail_store(),
+                embedder: Arc::new(ps_index::HashEmbedder),
             };
             for (name, worker) in [
                 ("mail", services::mail_worker(&ctx)),
                 ("ai", services::ai_worker(&ctx)),
+                ("index", services::index_worker(&ctx)),
             ] {
                 let rx = shutdown_rx.clone();
                 tauri::async_runtime::spawn(async move {

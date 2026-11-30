@@ -5,12 +5,17 @@
 //! shell agree on one set of types.
 
 pub mod ai;
+pub mod business;
 pub mod error;
+pub mod import;
 pub mod mail;
+pub mod money;
 pub mod paths;
+pub mod pricing;
 pub mod settings;
 
 pub use ai::{AiProvider, AiSettings};
+pub use business::{Customer, PriceRule, PriceTier, Product, StockLevel};
 pub use error::{Error, Result};
 pub use mail::{Address, AttachmentInfo, Category, MailAccount, Protocol, Security};
 pub use paths::AppPaths;

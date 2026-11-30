@@ -19,6 +19,7 @@ ps-vault.workspace = true
 ps-mail.workspace = true
 ps-llm.workspace = true
 ps-agent.workspace = true
+ps-index.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -28,5 +29,7 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 specta.workspace = true
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
 specta-typescript = "0.0.9"

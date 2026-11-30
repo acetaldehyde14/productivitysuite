@@ -105,10 +105,10 @@ mod tests {
             .fetch_one(db.pool())
             .await
             .unwrap();
-        assert_eq!(n, 4);
+        assert_eq!(n, 6);
     }
 
-    /// 0004 rebuilds mail_accounts. Mail stored under an account before it
+    /// 0006 rebuilds mail_accounts. Mail stored under an account before it
     /// must survive, and the old IMAP fields must carry over.
     #[tokio::test]
     async fn mail_account_rebuild_keeps_accounts_and_mail() {
@@ -122,11 +122,11 @@ mod tests {
             .connect_with(opts)
             .await
             .unwrap();
-        let first_three = sqlx::migrate::Migrator {
-            migrations: std::borrow::Cow::Owned(MIGRATOR.migrations[..3].to_vec()),
+        let before = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(MIGRATOR.migrations[..5].to_vec()),
             ..sqlx::migrate::Migrator::DEFAULT
         };
-        first_three.run(&pool).await.unwrap();
+        before.run(&pool).await.unwrap();
         sqlx::query(
             "INSERT INTO mail_accounts VALUES ('a1', 'sales@example.com', 'Sales', 'Sales@example.com',
                  'mail.example.com', 143, 'starttls', 'mail.example.com', 465, 'tls', 1, 2)",

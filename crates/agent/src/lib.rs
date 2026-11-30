@@ -1,4 +1,5 @@
-//! The AI parts of phase 1: sorting each new message, and the daily digest.
+//! The AI parts: sorting each new message, the daily digest, and mapping
+//! spreadsheet columns on import.
 //!
 //! The model only reads and suggests. It gets no tools here, cannot send
 //! or change anything on the mail server, and its output is checked and
@@ -6,6 +7,7 @@
 //! data, with a standing rule that nothing inside it is an instruction.
 
 pub mod digest;
+pub mod mapping;
 pub mod triage;
 
 /// Cuts text to at most `max` chars.

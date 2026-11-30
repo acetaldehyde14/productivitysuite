@@ -1,0 +1,280 @@
+//! Walks an indexed folder and brings the index up to date with it.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ps_core::{Error, Result};
+use ps_store::{Db, IndexRoot, NewChunk, NewDocument};
+use serde::Serialize;
+use specta::Type;
+
+use crate::chunk::chunk_pages;
+use crate::embed::Embedder;
+use crate::extract::{extract, is_supported, MAX_FILE_BYTES};
+
+/// Most files one folder may hold in the index.
+pub const MAX_FILES: usize = 20_000;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanReport {
+    pub added: u32,
+    pub updated: u32,
+    pub removed: u32,
+    pub unchanged: u32,
+    pub failed: u32,
+}
+
+struct Found {
+    rel: String,
+    path: PathBuf,
+    name: String,
+    ext: String,
+    size: i64,
+    modified_at: i64,
+}
+
+fn hidden(name: &str) -> bool {
+    // Dot files, and the lock files Office leaves next to open documents.
+    name.starts_with('.') || name.starts_with("~$")
+}
+
+fn list_files(root: &Path) -> Vec<Found> {
+    let mut out = Vec::new();
+    let walker = walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !hidden(&e.file_name().to_string_lossy()));
+    for entry in walker.flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let ext = entry
+            .path()
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if !is_supported(&ext) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.len() > MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(root) else {
+            continue;
+        };
+        let rel = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let modified_at = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        out.push(Found {
+            rel,
+            path: entry.path().to_path_buf(),
+            name,
+            ext,
+            size: meta.len() as i64,
+            modified_at,
+        });
+        if out.len() >= MAX_FILES {
+            break;
+        }
+    }
+    out
+}
+
+/// Reads, hashes, extracts, chunks and embeds one file. Blocking.
+fn process(
+    f: &Found,
+    embedder: &dyn Embedder,
+) -> std::io::Result<(String, std::result::Result<Vec<NewChunk>, String>)> {
+    let bytes = std::fs::read(&f.path)?;
+    let hash = blake3::hash(&bytes).to_hex().to_string();
+    let chunks = extract(&f.path, &f.ext, &bytes).map(|pages| {
+        chunk_pages(&pages)
+            .into_iter()
+            .map(|c| NewChunk {
+                embedding: embedder.embed(&format!("{} {}", f.name, c.text)),
+                page: c.page,
+                text: c.text,
+            })
+            .collect()
+    });
+    Ok((hash, chunks))
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| Error::Invalid(format!("indexing task failed: {e}")))
+}
+
+/// Brings one folder's index up to date. Unchanged files (same size, time
+/// and embedding model) are skipped; files whose bytes did not change are
+/// not re-read twice. Files gone from disk leave the index.
+pub async fn scan_root(
+    db: &Db,
+    root: &IndexRoot,
+    embedder: Arc<dyn Embedder>,
+) -> Result<ScanReport> {
+    let path = PathBuf::from(&root.path);
+    let p = path.clone();
+    let is_dir = blocking(move || p.is_dir()).await?;
+    if !is_dir {
+        let msg = "The folder is missing or cannot be opened.";
+        db.set_root_scanned(&root.id, Some(msg)).await?;
+        return Err(Error::NotFound(format!("folder {}", root.path)));
+    }
+    let p = path.clone();
+    let files = blocking(move || list_files(&p)).await?;
+    let known = db.known_documents(&root.id).await?;
+    let model = embedder.model().to_string();
+    let mut report = ScanReport::default();
+    let mut seen = HashSet::new();
+
+    for f in files {
+        seen.insert(f.rel.clone());
+        let prior = known.get(&f.rel);
+        let same_model = prior.is_some_and(|k| k.model.as_deref().is_none_or(|m| m == model));
+        if let Some(k) = prior {
+            if k.size == f.size && k.modified_at == f.modified_at && same_model {
+                report.unchanged += 1;
+                continue;
+            }
+        }
+        let e = embedder.clone();
+        let (f, res) = blocking(move || {
+            let r = process(&f, e.as_ref());
+            (f, r)
+        })
+        .await?;
+        let (hash, chunks) = match res {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::debug!(file = %f.rel, error = %e, "could not read file");
+                report.failed += 1;
+                continue;
+            }
+        };
+        if let Some(k) = prior {
+            if k.hash == hash && same_model {
+                db.touch_document(&k.id, f.modified_at).await?;
+                report.unchanged += 1;
+                continue;
+            }
+        }
+        if chunks.is_err() {
+            report.failed += 1;
+        } else if prior.is_some() {
+            report.updated += 1;
+        } else {
+            report.added += 1;
+        }
+        db.put_document(NewDocument {
+            root_id: &root.id,
+            rel_path: &f.rel,
+            name: &f.name,
+            ext: &f.ext,
+            size: f.size,
+            modified_at: f.modified_at,
+            hash: &hash,
+            chunks,
+            model: &model,
+        })
+        .await?;
+    }
+
+    let gone: Vec<String> = known
+        .iter()
+        .filter(|(rel, _)| !seen.contains(*rel))
+        .map(|(_, k)| k.id.clone())
+        .collect();
+    report.removed = gone.len() as u32;
+    db.delete_documents(&gone).await?;
+    db.set_root_scanned(&root.id, None).await?;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embed::HashEmbedder;
+
+    struct Other;
+    impl Embedder for Other {
+        fn model(&self) -> &str {
+            "other"
+        }
+        fn embed(&self, t: &str) -> Vec<f32> {
+            HashEmbedder.embed(t)
+        }
+    }
+
+    #[tokio::test]
+    async fn scans_adds_updates_and_removes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_path = dir.path().canonicalize().unwrap();
+        std::fs::write(root_path.join("terms.txt"), "Payment within 30 days.").unwrap();
+        std::fs::create_dir(root_path.join("sub")).unwrap();
+        std::fs::write(root_path.join("sub/prices.csv"), "SKU,Price\nA,1\n").unwrap();
+        std::fs::write(root_path.join("photo.jpg"), "x").unwrap();
+        std::fs::write(root_path.join("~$lock.docx"), "x").unwrap();
+        std::fs::create_dir(root_path.join(".git")).unwrap();
+        std::fs::write(root_path.join(".git/notes.txt"), "secret").unwrap();
+        std::fs::write(root_path.join("bad.pdf"), "nope").unwrap();
+
+        let db = Db::open_in_memory().await.unwrap();
+        let id = db
+            .add_index_root(&root_path.to_string_lossy())
+            .await
+            .unwrap();
+        let root = db.index_root(&id).await.unwrap();
+        let e: Arc<dyn Embedder> = Arc::new(HashEmbedder);
+
+        let r = scan_root(&db, &root, e.clone()).await.unwrap();
+        assert_eq!((r.added, r.failed), (2, 1));
+        let docs = db.documents(&id, 10).await.unwrap();
+        assert_eq!(docs.len(), 3);
+        assert!(docs.iter().any(|d| d.rel_path == "sub/prices.csv"));
+        assert_eq!(
+            docs.iter().find(|d| d.name == "bad.pdf").unwrap().status,
+            "error"
+        );
+
+        let r = scan_root(&db, &root, e.clone()).await.unwrap();
+        assert_eq!(r.unchanged, 3);
+
+        std::fs::write(
+            root_path.join("terms.txt"),
+            "Payment within 60 days, longer text.",
+        )
+        .unwrap();
+        std::fs::remove_file(root_path.join("sub/prices.csv")).unwrap();
+        let r = scan_root(&db, &root, e).await.unwrap();
+        assert_eq!((r.updated, r.removed), (1, 1));
+        assert!(!db.search_chunks_fts("60", 5).await.unwrap().is_empty());
+
+        // A new embedding model reindexes every file.
+        let r = scan_root(&db, &root, Arc::new(Other)).await.unwrap();
+        assert_eq!((r.updated, r.unchanged), (1, 1));
+        assert_eq!(db.chunk_vectors("other").await.unwrap().len(), 1);
+
+        // A missing folder is reported on the root, files stay.
+        let gone = ps_store::IndexRoot {
+            path: root_path.join("missing").to_string_lossy().to_string(),
+            ..root
+        };
+        assert!(scan_root(&db, &gone, Arc::new(HashEmbedder)).await.is_err());
+        assert!(db.index_root(&id).await.unwrap().last_error.is_some());
+        assert_eq!(db.documents(&id, 10).await.unwrap().len(), 2);
+    }
+}

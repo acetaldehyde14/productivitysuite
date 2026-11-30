@@ -202,6 +202,261 @@ async testAi() : Promise<Result<string, CmdError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async businessCounts() : Promise<Result<BusinessCounts, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("business_counts") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listCustomers(search: string | null) : Promise<Result<CustomerRow[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_customers", { search }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getCustomer(id: string) : Promise<Result<CustomerDetail, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_customer", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async saveCustomer(customer: Customer) : Promise<Result<Customer, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_customer", { customer }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deleteCustomer(id: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_customer", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The customer a sender belongs to, for the mail reader.
+ */
+async customerForEmail(address: string) : Promise<Result<CustomerRow | null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("customer_for_email", { address }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listProducts(query: ProductQuery) : Promise<Result<ProductRow[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_products", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getProduct(id: string) : Promise<Result<ProductDetail, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_product", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async saveProduct(product: Product) : Promise<Result<Product, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_product", { product }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deleteProduct(id: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_product", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Sets the counted stock at one location. Returns the change.
+ */
+async setStock(productId: string, location: string, onHand: number, note: string | null) : Promise<Result<number, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_stock", { productId, location, onHand, note }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listCategories() : Promise<Result<string[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_categories") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listTiers() : Promise<Result<PriceTier[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_tiers") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async saveTier(id: string | null, name: string) : Promise<Result<PriceTier, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_tier", { id, name }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deleteTier(id: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_tier", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listPriceRules() : Promise<Result<PriceRule[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_price_rules") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async savePriceRule(rule: PriceRule) : Promise<Result<PriceRule, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_price_rule", { rule }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deletePriceRule(id: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_price_rule", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * What a customer pays for `qty` units today, and which rule set it.
+ */
+async priceCheck(productId: string, customerId: string | null, qty: number) : Promise<Result<PriceQuote, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("price_check", { productId, customerId, qty }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Reads a spreadsheet the user picked and suggests a mapping per sheet:
+ * the saved one for a known layout, else the AI's, else a guess.
+ */
+async previewImport(path: string) : Promise<Result<ImportPreview, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_import", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Imports every row with the mappings the user confirmed, in one
+ * transaction. Saves the mappings so the next import of the same layout
+ * needs no AI call.
+ */
+async runImport(path: string, mappings: SheetMapping[]) : Promise<Result<ImportReport, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("run_import", { path, mappings }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listIndexRoots() : Promise<Result<IndexRoot[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_index_roots") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Adds a folder the user picked and starts indexing it.
+ */
+async addIndexRoot(path: string) : Promise<Result<string, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("add_index_root", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Stops indexing a folder. Files on disk are not touched.
+ */
+async removeIndexRoot(id: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("remove_index_root", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async rescanIndex() : Promise<Result<number, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("rescan_index") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listDocuments(rootId: string) : Promise<Result<DocumentInfo[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_documents", { rootId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Opens an indexed file in its default app. Files are reached by id, so
+ * only files the index found in the user's folders can be opened.
+ */
+async openDocument(id: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_document", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * One search box over products, customers and indexed files.
+ */
+async searchAll(text: string, limit: number) : Promise<Result<SearchResults, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("search_all", { text, limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Lists the models a provider offers, for the picker in Settings. Takes
  * the unsaved form values, so the list updates as the user picks.
@@ -289,6 +544,7 @@ export type AuditEntry = { id: string;
  * Unix milliseconds.
  */
 at: number; actor: string; action: string; subject: string | null; detail: string | null }
+export type BusinessCounts = { customers: number; products: number; outOfStock: number; priceRules: number }
 /**
  * What the AI thinks a message is about.
  */
@@ -306,6 +562,53 @@ incomingError: string | null; smtpError: string | null;
  * Messages in the inbox, when the incoming login worked.
  */
 inboxCount: number | null }
+export type Customer = { 
+/**
+ * UUID v7. Empty when the UI creates a new customer.
+ */
+id: string; 
+/**
+ * The company's own customer code, if it uses one. Unique.
+ */
+code: string; 
+/**
+ * Contact person, or the company when there is no contact.
+ */
+name: string; company: string; email: string; phone: string; 
+/**
+ * Mail from any address at these domains belongs to this customer.
+ */
+domains: string[]; billingAddress: string; taxId: string; 
+/**
+ * Days to pay, such as 30.
+ */
+paymentTermsDays: number; priceTierId: string | null; notes: string }
+export type CustomerDetail = { row: CustomerRow; 
+/**
+ * Recent mail from this customer's address or domains.
+ */
+messages: MessageSummary[] }
+export type CustomerRow = ({ 
+/**
+ * UUID v7. Empty when the UI creates a new customer.
+ */
+id: string; 
+/**
+ * The company's own customer code, if it uses one. Unique.
+ */
+code: string; 
+/**
+ * Contact person, or the company when there is no contact.
+ */
+name: string; company: string; email: string; phone: string; 
+/**
+ * Mail from any address at these domains belongs to this customer.
+ */
+domains: string[]; billingAddress: string; taxId: string; 
+/**
+ * Days to pay, such as 30.
+ */
+paymentTermsDays: number; priceTierId: string | null; notes: string }) & { tierName: string | null; updatedAt: number }
 export type Digest = { id: string; createdAt: number; overview: string; items: DigestItem[]; model: string | null }
 /**
  * One ranked entry in a digest.
@@ -315,6 +618,16 @@ export type DigestItem = { messageId: string; priority: number; category: Catego
  * Whole days since the message arrived.
  */
 ageDays: number }
+export type DocumentInfo = { id: string; rootId: string; relPath: string; name: string; ext: string; size: number; modifiedAt: number; status: string; error: string | null; chunkCount: number; indexedAt: number }
+/**
+ * A field a column can map to.
+ */
+export type Field = "sku" | "name" | "description" | "unit" | "price" | "category" | "leadTimeDays" | "stockQty" | "location" | "customerCode" | "company" | "email" | "phone" | "address" | "taxId" | "paymentTerms" | "tier" | "minQty"
+export type FileHit = ({ chunkId: number; documentId: string; name: string; relPath: string; page: number | null; text: string }) & { 
+/**
+ * A short piece of the chunk around the first matching word.
+ */
+snippet: string }
 /**
  * GST can be switched on or off. Each quote and invoice copies these
  * values when it is created, so a later change never alters old documents.
@@ -328,6 +641,20 @@ rateBp: number;
  * GST registration number, printed on tax invoices.
  */
 registrationNo: string }
+export type ImportPreview = { fileName: string; sheets: SheetPreview[]; 
+/**
+ * Set when the AI could not be asked, with the reason.
+ */
+aiNote: string | null }
+/**
+ * What an import did.
+ */
+export type ImportReport = { productsCreated: number; productsUpdated: number; customersCreated: number; customersUpdated: number; stockSet: number; pricesSet: number; tiersCreated: number; 
+/**
+ * Rows that were left out, and why.
+ */
+problems: RowProblem[] }
+export type IndexRoot = { id: string; path: string; lastScanAt: number | null; lastError: string | null; documents: number; chunks: number; errors: number }
 export type Job = { id: string; kind: string; payload: JsonValue; status: JobStatus; attempts: number; maxAttempts: number; runAfter: number; lastError: string | null; createdAt: number }
 export type JobStatus = "queued" | "running" | "done" | "failed"
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
@@ -369,6 +696,18 @@ export type MailView =
  */
 "done"
 /**
+ * Where a sheet's suggested mapping came from.
+ */
+export type MappingSource = 
+/**
+ * Confirmed by the user on an earlier import of this layout.
+ */
+"saved" | "ai" | 
+/**
+ * Matched from header names, because AI is off or its answer was unusable.
+ */
+"guess"
+/**
  * Everything the reader needs for one message.
  */
 export type MessageDetail = ({ id: string; accountId: string; from: Address; subject: string; snippet: string; 
@@ -398,6 +737,83 @@ export type ModelList = { models: string[];
  * Why the provider's own list could not load. Suggestions still come back.
  */
 error: string | null }
+export type PriceQuote = { qty: number; listPriceCents: number; unitPriceCents: number; 
+/**
+ * `unit_price_cents * qty`, before GST.
+ */
+lineTotalCents: number; 
+/**
+ * The rule used, or none for the list price.
+ */
+ruleId: string | null; 
+/**
+ * Plain words for the user, such as "Trade tier, 100+ units, 10% off".
+ */
+explanation: string }
+/**
+ * One price rule. A rule either sets a unit price or takes a percentage
+ * off the list price. Leave `tier_id` empty for every customer, and leave
+ * both `product_id` and `category` empty for every product.
+ */
+export type PriceRule = { id: string; tierId: string | null; productId: string | null; category: string | null; 
+/**
+ * The rule applies from this quantity up. 1 means always.
+ */
+minQty: number; unitPriceCents: number | null; 
+/**
+ * Basis points, so 10% off is 1000.
+ */
+percentOffBp: number | null; 
+/**
+ * Unix milliseconds. Empty means no start or no end.
+ */
+validFrom: number | null; validTo: number | null; note: string }
+export type PriceTier = { id: string; name: string }
+export type Product = { id: string; 
+/**
+ * Stock keeping unit. Unique, compared without case.
+ */
+sku: string; name: string; description: string; 
+/**
+ * Sales unit, such as `pc`, `box` or `m`.
+ */
+unit: string; 
+/**
+ * List price before GST, in cents.
+ */
+priceCents: number; category: string; leadTimeDays: number; active: boolean }
+export type ProductDetail = { row: ProductRow; stock: StockLevel[]; movements: StockMovement[]; 
+/**
+ * Rules that can apply: the product's own, its category's, and
+ * those for every product.
+ */
+rules: PriceRule[] }
+export type ProductQuery = { 
+/**
+ * Matches SKU, name and category.
+ */
+search: string | null; category: string | null; includeInactive: boolean; 
+/**
+ * Only products with no stock left.
+ */
+outOfStock: boolean; limit: number; offset: number }
+export type ProductRow = ({ id: string; 
+/**
+ * Stock keeping unit. Unique, compared without case.
+ */
+sku: string; name: string; description: string; 
+/**
+ * Sales unit, such as `pc`, `box` or `m`.
+ */
+unit: string; 
+/**
+ * List price before GST, in cents.
+ */
+priceCents: number; category: string; leadTimeDays: number; active: boolean }) & { onHand: number; reserved: number; 
+/**
+ * On hand less reserved, over all locations.
+ */
+available: number }
 /**
  * How the app reads incoming mail.
  */
@@ -410,6 +826,15 @@ export type Protocol =
  * Inbox only, no flags, checked on a timer. Mail stays on the server.
  */
 "pop3"
+/**
+ * A row that could not be imported, with its spreadsheet row number.
+ */
+export type RowProblem = { sheet: string; 
+/**
+ * 1 based, as Excel shows it.
+ */
+row: number; message: string }
+export type SearchResults = { products: ProductRow[]; customers: CustomerRow[]; files: FileHit[] }
 /**
  * How a connection to the mail server is protected.
  */
@@ -451,6 +876,45 @@ localOnly: boolean; ai: AiSettings;
  * Local hour (0 to 23) when the daily digest is built.
  */
 digestHour: number }
+/**
+ * What one sheet holds.
+ */
+export type SheetKind = "products" | "customers" | 
+/**
+ * Stock counts by SKU, optionally per location.
+ */
+"stock" | 
+/**
+ * Price lists: a price per SKU, optionally per tier and minimum quantity.
+ */
+"prices" | 
+/**
+ * Leave this sheet out.
+ */
+"skip"
+/**
+ * The confirmed (or suggested) mapping for one sheet.
+ */
+export type SheetMapping = { sheet: string; kind: SheetKind; 
+/**
+ * One entry per column, in order. `None` ignores that column.
+ */
+columns: (Field | null)[]; 
+/**
+ * Prices in this sheet already include GST, so they are converted to
+ * the price before GST on import.
+ */
+pricesIncludeGst: boolean }
+export type SheetPreview = { name: string; headerRow: number; headers: string[]; sampleRows: string[][]; rowCount: number; mapping: SheetMapping; source: MappingSource }
+/**
+ * Stock at one location.
+ */
+export type StockLevel = { location: string; onHand: number; 
+/**
+ * Held for open orders. Phase 2 never changes it on its own.
+ */
+reserved: number }
+export type StockMovement = { id: string; location: string; change: number; reason: string; reference: string | null; at: number }
 /**
  * The AI's verdict on one message.
  */

@@ -4,6 +4,7 @@ import {
   Boxes,
   CheckCheck,
   FileCheck2,
+  FolderSearch,
   Inbox,
   Reply,
   Search,
@@ -17,7 +18,11 @@ import { CommandPalette } from "./components/CommandPalette";
 import { cx, Kbd } from "./components/ui";
 import { ago, mod } from "./lib/format";
 import { NavContext, useNav, type Nav, type Page } from "./lib/nav";
+import { CustomersPage } from "./pages/Customers";
+import { FilesPage } from "./pages/Files";
+import { ImportPage } from "./pages/Import";
 import { InboxPage } from "./pages/Inbox";
+import { InventoryPage } from "./pages/Inventory";
 import { Placeholder } from "./pages/Placeholder";
 import { SettingsPage } from "./pages/Settings";
 import { SystemPage } from "./pages/System";
@@ -25,14 +30,17 @@ import { TodayPage } from "./pages/Today";
 
 export default function App() {
   const [page, setPage] = useState<Page>("today");
-  const [messageId, setMessageId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
 
   const go = useCallback((p: Page, id: string | null = null) => {
     setPage(p);
-    setMessageId(id);
+    setSelectedId(id);
   }, []);
-  const nav: Nav = useMemo(() => ({ page, messageId, go, openPalette: () => setPalette(true) }), [page, messageId, go]);
+  const nav: Nav = useMemo(
+    () => ({ page, selectedId, go, select: setSelectedId, openPalette: () => setPalette(true) }),
+    [page, selectedId, go],
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -52,23 +60,17 @@ export default function App() {
         <main className="flex min-w-0 flex-1 flex-col bg-panel">
           {page === "today" && <TodayPage />}
           {(page === "inbox" || page === "needsReply" || page === "done") && (
-            <InboxPage key={page} view={page} selectedId={messageId} onSelect={(id) => setMessageId(id)} />
+            <InboxPage key={page} view={page} selectedId={selectedId} onSelect={(id) => setSelectedId(id)} />
           )}
           {page === "review" && (
             <Placeholder title="Review queue" phase={3}>
               AI drafted quote replies wait here until you edit and approve them. Nothing is sent without you.
             </Placeholder>
           )}
-          {page === "inventory" && (
-            <Placeholder title="Inventory" phase={2}>
-              Products, stock and price rules, imported once from your spreadsheets.
-            </Placeholder>
-          )}
-          {page === "customers" && (
-            <Placeholder title="Customers" phase={2}>
-              Customer records, matched to the people who email you.
-            </Placeholder>
-          )}
+          {page === "inventory" && <InventoryPage />}
+          {page === "customers" && <CustomersPage />}
+          {page === "files" && <FilesPage />}
+          {page === "import" && <ImportPage />}
           {page === "settings" && <SettingsPage />}
           {page === "system" && <SystemPage />}
         </main>
@@ -82,6 +84,7 @@ function Sidebar() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => unwrap(api.getSettings()) });
   const counts = useQuery({ queryKey: ["counts"], queryFn: () => unwrap(api.mailCounts()), refetchInterval: 60_000 });
   const accounts = useQuery({ queryKey: ["accounts"], queryFn: () => unwrap(api.listAccounts()), refetchInterval: 60_000 });
+  const business = useQuery({ queryKey: ["businessCounts"], queryFn: () => unwrap(api.businessCounts()) });
   const name = settings.data?.businessName || "Your business";
   const lastSync = Math.max(0, ...(accounts.data ?? []).map((a) => a.lastSyncAt ?? 0));
   const syncError = accounts.data?.find((a) => a.lastError)?.lastError;
@@ -116,8 +119,9 @@ function Sidebar() {
       <div className="mt-5 px-4 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted">Business</div>
       <div className="flex flex-col gap-px px-2">
         <NavItem page="review" icon={<FileCheck2 size={15} />} label="Review queue" soon />
-        <NavItem page="inventory" icon={<Boxes size={15} />} label="Inventory" soon />
-        <NavItem page="customers" icon={<Users size={15} />} label="Customers" soon />
+        <NavItem page="inventory" icon={<Boxes size={15} />} label="Inventory" count={business.data?.products} />
+        <NavItem page="customers" icon={<Users size={15} />} label="Customers" count={business.data?.customers} />
+        <NavItem page="files" icon={<FolderSearch size={15} />} label="Files" />
       </div>
 
       <div className="mt-auto flex flex-col gap-px px-2 pb-2">
@@ -157,7 +161,7 @@ function NavItem({
   soon?: boolean;
 }) {
   const nav = useNav();
-  const active = nav.page === page;
+  const active = nav.page === page || (page === "inventory" && nav.page === "import");
   return (
     <button
       onClick={() => nav.go(page)}
