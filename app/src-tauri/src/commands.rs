@@ -5,7 +5,9 @@
 
 use ps_core::import::{SheetKind, SheetMapping};
 use ps_core::pricing::PriceQuote;
-use ps_core::{Customer, MailAccount, PriceRule, PriceTier, Product, Settings, StockLevel};
+use ps_core::{
+    AiSettings, Customer, MailAccount, PriceRule, PriceTier, Product, Settings, StockLevel,
+};
 use ps_index::FileHit;
 use ps_store::{
     Actor, AuditEntry, BusinessCounts, CustomerRow, Digest, DocumentInfo, ImportReport, IndexRoot,
@@ -916,4 +918,29 @@ pub async fn search_all(
         customers,
         files: files?,
     })
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelList {
+    pub models: Vec<String>,
+    /// Why the provider's own list could not load. Suggestions still come back.
+    pub error: Option<String>,
+}
+
+/// Lists the models a provider offers, for the picker in Settings. Takes
+/// the unsaved form values, so the list updates as the user picks.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_models(
+    state: State<'_, AppState>,
+    ai: AiSettings,
+    local_only: bool,
+) -> CmdResult<ModelList> {
+    let key = match ai.provider.secret_name() {
+        Some(name) => with_vault(&state, move |v| v.get(name)).await?,
+        None => None,
+    };
+    let (models, error) = ps_llm::list_models(&ai, local_only, key).await;
+    Ok(ModelList { models, error })
 }

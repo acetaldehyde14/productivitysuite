@@ -1,12 +1,17 @@
 //! One chat interface over every AI provider the app supports.
 //!
-//! Phase 1 covers OpenAI, any OpenAI compatible server (the user's own AI
-//! machine, LM Studio, vLLM, llama.cpp) and Ollama. Native Anthropic and
-//! Gemini, and models built into the app, come in phase 5.
+//! Covers Anthropic's Claude (native API), OpenAI, xAI's Grok and Z.ai's GLM
+//! (both OpenAI compatible), any OpenAI compatible server (the user's own AI
+//! machine, LM Studio, vLLM, llama.cpp) and Ollama. Gemini and models built
+//! into the app come in phase 5.
+//!
+//! Every hosted provider uses an API key from the keychain. Subscription
+//! logins (Claude Pro, ChatGPT Plus) cannot be used by other apps.
 //!
 //! This crate only moves text. It has no tools and no way to act. Callers
 //! decide what a reply means, and treat it as untrusted.
 
+mod anthropic;
 mod ollama;
 mod openai;
 
@@ -17,6 +22,7 @@ use ps_core::{AiProvider, AiSettings, Error, Result};
 use ps_vault::SecretString;
 use serde::{Deserialize, Serialize};
 
+pub use anthropic::Anthropic;
 pub use ollama::Ollama;
 pub use openai::OpenAiCompatible;
 
@@ -82,6 +88,24 @@ pub trait Provider: Send + Sync {
     fn model(&self) -> &str;
     /// Sends the conversation and returns the reply text.
     async fn chat(&self, req: &ChatRequest) -> Result<String>;
+    /// Model names the server offers, for the picker in Settings.
+    async fn models(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Reads `{ <list>: [{ <field>: "..." }] }`, the shape every model list
+/// route uses.
+pub(crate) fn ids(text: &str, list: &str, field: &str, base: &str) -> Result<Vec<String>> {
+    let v: serde_json::Value = serde_json::from_str(text)
+        .map_err(|_| Error::Ai(format!("{base} sent a model list that is not JSON")))?;
+    Ok(v[list]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m[field].as_str())
+        .map(str::to_string)
+        .collect())
 }
 
 pub(crate) fn http() -> Result<reqwest::Client> {
@@ -127,6 +151,14 @@ pub fn from_settings(
     key: Option<SecretString>,
 ) -> Result<Option<Box<dyn Provider>>> {
     ai.validate()?;
+    build(ai, local_only, key)
+}
+
+fn build(
+    ai: &AiSettings,
+    local_only: bool,
+    key: Option<SecretString>,
+) -> Result<Option<Box<dyn Provider>>> {
     if local_only && ai.provider.is_cloud() {
         return Err(Error::Invalid(
             "local only mode is on, so cloud AI providers are turned off".into(),
@@ -134,15 +166,55 @@ pub fn from_settings(
     }
     let base = ai.effective_base_url();
     let model = ai.model.trim().to_string();
+    let need_key = |key: Option<SecretString>| {
+        key.ok_or_else(|| {
+            Error::Invalid(format!("save your {} API key first", ai.provider.label()))
+        })
+    };
     Ok(match ai.provider {
         AiProvider::None => None,
-        AiProvider::OpenAi => {
-            let key = key.ok_or_else(|| Error::Invalid("save your OpenAI API key first".into()))?;
-            Some(Box::new(OpenAiCompatible::new(base, model, Some(key))?))
-        }
+        AiProvider::Anthropic => Some(Box::new(Anthropic::new(base, model, need_key(key)?)?)),
+        AiProvider::OpenAi => Some(Box::new(
+            OpenAiCompatible::new(base, model, Some(need_key(key)?))?.openai(),
+        )),
+        AiProvider::Xai | AiProvider::Zai => Some(Box::new(
+            OpenAiCompatible::new(base, model, Some(need_key(key)?))?.hosted(),
+        )),
         AiProvider::OpenAiCompatible => Some(Box::new(OpenAiCompatible::new(base, model, key)?)),
         AiProvider::Ollama => Some(Box::new(Ollama::new(base, model)?)),
     })
+}
+
+/// Models for the picker in Settings: the suggested ones first, then what
+/// the provider itself lists. When the provider cannot be asked, the
+/// suggestions come back along with the reason.
+pub async fn list_models(
+    ai: &AiSettings,
+    local_only: bool,
+    key: Option<SecretString>,
+) -> (Vec<String>, Option<String>) {
+    let mut out: Vec<String> = ai
+        .provider
+        .suggested_models()
+        .iter()
+        .map(|m| m.to_string())
+        .collect();
+    let live = match build(ai, local_only, key) {
+        Ok(Some(p)) => p.models().await,
+        Ok(None) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    };
+    match live {
+        Ok(ids) => {
+            for id in ids {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            (out, None)
+        }
+        Err(e) => (out, Some(e.to_string())),
+    }
 }
 
 /// Pulls the first JSON object out of a model reply. Models often wrap it
@@ -222,5 +294,51 @@ mod tests {
         // Your own server may not need a key.
         ai.provider = AiProvider::OpenAiCompatible;
         assert!(from_settings(&ai, true, None).unwrap().is_some());
+
+        // Every hosted service needs its key and is blocked in local only mode.
+        for p in [AiProvider::Anthropic, AiProvider::Xai, AiProvider::Zai] {
+            ai.provider = p;
+            let err = from_settings(&ai, false, None).err().unwrap().to_string();
+            assert!(err.contains(p.label()), "{err}");
+            assert!(from_settings(&ai, true, Some("k".into())).is_err());
+            assert!(from_settings(&ai, false, Some("k".into()))
+                .unwrap()
+                .is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn model_list_falls_back_to_suggestions() {
+        let ai = AiSettings {
+            provider: AiProvider::Anthropic,
+            base_url: String::new(),
+            model: String::new(),
+        };
+        // No key: suggestions only, with the reason.
+        let (models, err) = list_models(&ai, false, None).await;
+        assert_eq!(models[0], "claude-opus-5-5");
+        assert!(err.unwrap().contains("API key"));
+    }
+
+    #[tokio::test]
+    async fn model_list_merges_live_models_after_suggestions() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{ "id": "glm-5.3" }, { "id": "glm-new" }]
+            })))
+            .mount(&server)
+            .await;
+        let ai = AiSettings {
+            provider: AiProvider::Zai,
+            base_url: server.uri(),
+            model: String::new(),
+        };
+        let (models, err) = list_models(&ai, false, Some("k".into())).await;
+        assert!(err.is_none());
+        assert_eq!(models, ["glm-5.3", "glm-5.2", "glm-4.7", "glm-new"]);
     }
 }

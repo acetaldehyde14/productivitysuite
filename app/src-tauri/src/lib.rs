@@ -79,6 +79,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         commands::list_documents,
         commands::open_document,
         commands::search_all,
+        commands::list_models,
     ])
 }
 

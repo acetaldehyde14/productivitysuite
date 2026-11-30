@@ -5,12 +5,42 @@ use serde_json::{json, Value};
 
 use crate::{http, http_err, status_err, ChatRequest, Provider};
 
-/// OpenAI's API, or any server that copies its `/chat/completions` route.
+const HOSTED_MIN_TOKENS: u32 = 2048;
+
+/// OpenAI's model list also holds speech, image and embedding models.
+/// None of those can chat.
+fn is_chat_model(id: &str) -> bool {
+    const NOT_CHAT: &[&str] = &[
+        "embedding",
+        "tts",
+        "whisper",
+        "dall-e",
+        "image",
+        "moderation",
+        "audio",
+        "realtime",
+        "transcribe",
+        "search",
+        "davinci",
+        "babbage",
+        "sora",
+    ];
+    !NOT_CHAT.iter().any(|w| id.contains(w))
+}
+
+/// OpenAI's API, or any server that copies its `/chat/completions` route,
+/// such as xAI, Z.ai or the user's own AI machine.
 pub struct OpenAiCompatible {
     base: String,
     model: String,
     key: Option<SecretString>,
     client: reqwest::Client,
+    /// OpenAI itself. Its newer models take `max_completion_tokens` and
+    /// reject a temperature other than the default.
+    official: bool,
+    /// Lowest `max_tokens` to send. Hosted reasoning models spend part of
+    /// the budget thinking, so a tiny cap can leave an empty answer.
+    min_tokens: u32,
 }
 
 impl OpenAiCompatible {
@@ -20,7 +50,22 @@ impl OpenAiCompatible {
             model,
             key,
             client: http()?,
+            official: false,
+            min_tokens: 0,
         })
+    }
+
+    /// Settings for OpenAI's own API.
+    pub fn openai(mut self) -> Self {
+        self.official = true;
+        self.min_tokens = HOSTED_MIN_TOKENS;
+        self
+    }
+
+    /// Settings for a hosted service that copies OpenAI's API.
+    pub fn hosted(mut self) -> Self {
+        self.min_tokens = HOSTED_MIN_TOKENS;
+        self
     }
 
     async fn send(&self, body: &Value) -> Result<(reqwest::StatusCode, String)> {
@@ -43,12 +88,21 @@ impl Provider for OpenAiCompatible {
     }
 
     async fn chat(&self, req: &ChatRequest) -> Result<String> {
-        let mut body = json!({
-            "model": self.model,
-            "messages": req.messages,
-            "temperature": req.temperature,
-            "max_tokens": req.max_tokens,
-        });
+        let max_tokens = req.max_tokens.max(self.min_tokens);
+        let mut body = if self.official {
+            json!({
+                "model": self.model,
+                "messages": req.messages,
+                "max_completion_tokens": max_tokens,
+            })
+        } else {
+            json!({
+                "model": self.model,
+                "messages": req.messages,
+                "temperature": req.temperature,
+                "max_tokens": max_tokens,
+            })
+        };
         if req.json {
             body["response_format"] = json!({ "type": "json_object" });
         }
@@ -68,6 +122,25 @@ impl Provider for OpenAiCompatible {
             .as_str()
             .map(str::to_string)
             .ok_or_else(|| Error::Ai(format!("{} sent an empty reply", self.base)))
+    }
+
+    async fn models(&self) -> Result<Vec<String>> {
+        let mut req = self.client.get(format!("{}/models", self.base));
+        if let Some(k) = &self.key {
+            req = req.bearer_auth(k.expose_secret());
+        }
+        let res = req.send().await.map_err(|e| http_err(&self.base, e))?;
+        let status = res.status();
+        let text = res.text().await.map_err(|e| http_err(&self.base, e))?;
+        if !status.is_success() {
+            return Err(status_err(&self.base, status, &text));
+        }
+        let mut ids = crate::ids(&text, "data", "id", &self.base)?;
+        if self.official {
+            ids.retain(|id| is_chat_model(id));
+            ids.sort();
+        }
+        Ok(ids)
     }
 }
 
@@ -147,6 +220,50 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("Check the API key"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn openai_itself_gets_completion_tokens_and_no_temperature() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(reply("OK"))
+            .mount(&server)
+            .await;
+        let p = OpenAiCompatible::new(server.uri(), "m".into(), Some("k".into()))
+            .unwrap()
+            .openai();
+        let r = ChatRequest {
+            max_tokens: 10,
+            ..ChatRequest::new(vec![Message::user("hi")])
+        };
+        p.chat(&r).await.unwrap();
+        let sent: Value = server.received_requests().await.unwrap()[0]
+            .body_json()
+            .unwrap();
+        assert!(sent.get("temperature").is_none());
+        assert!(sent.get("max_tokens").is_none());
+        assert_eq!(sent["max_completion_tokens"], HOSTED_MIN_TOKENS);
+    }
+
+    #[tokio::test]
+    async fn lists_models_and_drops_non_chat_ones_for_openai() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .and(header("authorization", "Bearer k"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "list",
+                "data": [
+                    { "id": "gpt-b" }, { "id": "text-embedding-3-small" },
+                    { "id": "gpt-a" }, { "id": "whisper-1" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        let p = OpenAiCompatible::new(server.uri(), "m".into(), Some("k".into())).unwrap();
+        assert_eq!(p.models().await.unwrap().len(), 4);
+        let p = p.openai();
+        assert_eq!(p.models().await.unwrap(), ["gpt-a", "gpt-b"]);
     }
 
     #[tokio::test]

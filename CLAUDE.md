@@ -45,7 +45,7 @@ Full plan and system design: https://claude.ai/artifact/Acv2HoeD6CoYZsqfvK5NdT
 | `crates/store` | `ps-store` | SQLite (`sqlx`), migrations, settings, audit log, durable job queue and `Worker`, customers, products, stock, price rules, imports, index tables (FTS5) |
 | `crates/vault` | `ps-vault` | `Vault` trait, `KeyringVault` (OS keychain), `MemoryVault` for tests |
 | `crates/mail` | `ps-mail` | IMAP connect (TLS or STARTTLS), inbox sync, IDLE watcher, SMTP login check, MIME parsing, HTML sanitizer, raw `.eml` store |
-| `crates/llm` | `ps-llm` | `Provider` trait, `OpenAiCompatible` (OpenAI and self hosted), `Ollama`, `from_settings`, `extract_json` |
+| `crates/llm` | `ps-llm` | `Provider` trait, `Anthropic` (native Claude API), `OpenAiCompatible` (OpenAI, xAI Grok, Z.ai GLM and self hosted), `Ollama`, `from_settings`, `list_models`, `extract_json` |
 | `crates/agent` | `ps-agent` | Triage of new mail, the daily digest, spreadsheet column mapping. Prompts treat mail and cells as JSON data |
 | `crates/index` | `ps-index` | Spreadsheet reading (calamine, csv), text extraction (PDF, Word, text), chunking, `Embedder` trait with `HashEmbedder`, folder scan, hybrid search (FTS5 plus vectors, RRF) |
 | `app/src-tauri` | `ps-app` | Tauri 2 shell. `services.rs` wires job handlers, three workers, IDLE watchers and timers |
@@ -129,7 +129,7 @@ CI runs all of the above on Linux, Windows and macOS.
 | 2 | Customers, products, stock, price rules, AI mapped spreadsheet import, folder indexing, hybrid search | Done |
 | 3 | Quote drafts: extraction, product matching, tool loop, review queue, approve and send, quote PDF | Next |
 | 4 | Invoices: drafts, numbering, GST, PDF, learn from approved replies | |
-| 5 | More providers: OAuth, POP3, several accounts, native Anthropic and Gemini, built in local models, OCR | |
+| 5 | More providers: OAuth, POP3, several accounts, Gemini, built in local models, OCR. (Claude, OpenAI, Grok and Z.ai are in already) | |
 | 6 | Installers, signing, auto updates, backups | |
 
 Phases 0 to 3 are the MVP.

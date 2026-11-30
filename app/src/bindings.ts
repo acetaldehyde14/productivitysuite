@@ -454,6 +454,18 @@ async searchAll(text: string, limit: number) : Promise<Result<SearchResults, Cmd
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Lists the models a provider offers, for the picker in Settings. Takes
+ * the unsaved form values, so the list updates as the user picks.
+ */
+async listModels(ai: AiSettings, localOnly: boolean) : Promise<Result<ModelList, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_models", { ai, localOnly }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -484,6 +496,18 @@ export type AiProvider =
  * OpenAI's cloud API.
  */
 "openAi" | 
+/**
+ * Anthropic's Claude, through its own Messages API.
+ */
+"anthropic" | 
+/**
+ * xAI's Grok. Its API copies OpenAI's.
+ */
+"xai" | 
+/**
+ * Z.ai's GLM models. Its API copies OpenAI's.
+ */
+"zai" | 
 /**
  * Any server that speaks the OpenAI chat API: the user's own AI
  * machine, LM Studio, vLLM, llama.cpp server and so on.
@@ -694,6 +718,11 @@ export type MessageSummary = { id: string; accountId: string; from: Address; sub
  * Date header, or the time it was stored if the header was missing.
  */
 date: number; seen: boolean; answered: boolean; flagged: boolean; handled: boolean; hasAttachments: boolean; triage: Triage | null }
+export type ModelList = { models: string[]; 
+/**
+ * Why the provider's own list could not load. Suggestions still come back.
+ */
+error: string | null }
 export type PriceQuote = { qty: number; listPriceCents: number; unitPriceCents: number; 
 /**
  * `unit_price_cents * qty`, before GST.
