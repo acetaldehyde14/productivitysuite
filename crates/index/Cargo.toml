@@ -1,0 +1,25 @@
+[package]
+name = "ps-index"
+description = "Spreadsheet reading, folder indexing and hybrid search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ps-core.workspace = true
+ps-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+specta.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+blake3 = "1"
+calamine = "0.32"
+csv = "1"
+pdf-extract = "0.9"
+walkdir = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+rust_xlsxwriter = { version = "0.80", default-features = false }

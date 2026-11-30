@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { CATEGORY, initials, PRIORITY } from "../lib/format";
 import type { Category } from "../api";
 
@@ -166,4 +166,112 @@ export function Empty({ icon, title, children }: { icon?: ReactNode; title: stri
 
 export function Spinner() {
   return <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-line border-t-accent" aria-label="Loading" />;
+}
+
+export const selectClass =
+  "h-8 rounded-md border border-line bg-panel px-2 text-[13px] text-ink outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 disabled:opacity-50";
+
+/** Small pill: a tier, a status, a source. */
+export function Badge({ tone = "neutral", children, title }: { tone?: "neutral" | "accent" | "ok" | "warn" | "danger"; children: ReactNode; title?: string }) {
+  const t = {
+    neutral: "border-line-soft bg-sunken text-ink-2",
+    accent: "border-transparent bg-accent-soft text-accent",
+    ok: "border-transparent bg-ok/10 text-ok",
+    warn: "border-transparent bg-warn/10 text-warn",
+    danger: "border-transparent bg-danger/10 text-danger",
+  }[tone];
+  return (
+    <span title={title} className={cx("inline-flex h-5 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium", t)}>
+      {children}
+    </span>
+  );
+}
+
+/** A segmented switch, like Motion's view tabs. */
+export function Segmented<T extends string>({ value, options, onChange }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+  return (
+    <div role="tablist" className="inline-flex h-7 items-center rounded-md bg-sunken p-0.5">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          role="tab"
+          aria-selected={o.value === value}
+          onClick={() => onChange(o.value)}
+          className={cx(
+            "h-6 rounded-[5px] px-2.5 text-xs font-medium",
+            o.value === value ? "bg-panel text-ink shadow-[0_0_0_1px_var(--c-line)]" : "text-muted hover:text-ink-2",
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function SearchBox({ value, onChange, placeholder, autoFocus }: { value: string; onChange: (v: string) => void; placeholder: string; autoFocus?: boolean }) {
+  return (
+    <div className="flex h-7 items-center gap-1.5 rounded-md border border-line bg-panel px-2 focus-within:border-accent">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-muted" aria-hidden>
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-3.5-3.5" />
+      </svg>
+      <input
+        value={value}
+        autoFocus={autoFocus}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        aria-label={placeholder}
+        className="w-44 bg-transparent text-xs outline-none placeholder:text-muted"
+      />
+    </div>
+  );
+}
+
+/** A delete button that asks once, inline, instead of a blocking dialog. */
+export function ConfirmButton({ label, confirm, onConfirm, disabled }: { label: ReactNode; confirm: string; onConfirm: () => void; disabled?: boolean }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(t);
+  }, [armed]);
+  return (
+    <Button
+      variant="danger"
+      size="sm"
+      disabled={disabled}
+      onClick={() => {
+        if (armed) {
+          setArmed(false);
+          onConfirm();
+        } else setArmed(true);
+      }}
+    >
+      {armed ? confirm : label}
+    </Button>
+  );
+}
+
+/** A labelled block inside a side panel. */
+export function PanelSection({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="border-b border-line-soft px-6 py-4">
+      <div className="mb-2.5 flex items-center gap-2">
+        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted">{title}</h3>
+        <div className="ml-auto flex items-center gap-1.5">{action}</div>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** Mini stat for page headers. */
+export function MiniStat({ label, value, tone }: { label: string; value: ReactNode; tone?: "danger" | "accent" }) {
+  return (
+    <div className="flex items-baseline gap-1.5">
+      <span className={cx("text-[13px] font-semibold tabular-nums", tone === "danger" ? "text-danger" : tone === "accent" ? "text-accent" : "text-ink")}>{value}</span>
+      <span className="text-xs text-muted">{label}</span>
+    </div>
+  );
 }

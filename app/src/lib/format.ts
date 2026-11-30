@@ -73,3 +73,67 @@ export function initials(s: string): string {
 /** True on macOS, where shortcuts use ⌘ instead of Ctrl. */
 export const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 export const mod = isMac ? "⌘" : "Ctrl";
+
+/** "S$1,234.50" from cents. Display only; maths stays in Rust. */
+export function money(cents: number, currency = "SGD"): string {
+  const whole = Math.trunc(Math.abs(cents) / 100).toLocaleString("en-SG");
+  const frac = String(Math.abs(cents) % 100).padStart(2, "0");
+  const sign = cents < 0 ? "-" : "";
+  const symbol = currency === "SGD" ? "S$" : `${currency} `;
+  return `${sign}${symbol}${whole}.${frac}`;
+}
+
+/** Cents from what a person types: "12.5", "1,200", "S$3.99". Null if it is not a plain amount. */
+export function parseCents(input: string): number | null {
+  const s = input.trim().replace(/^(S\$|\$|SGD)\s*/i, "").replace(/[,\s]/g, "");
+  const m = /^(\d*)(?:\.(\d{0,2}))?$/.exec(s);
+  if (!m || (m[1] === "" && !m[2])) return null;
+  const whole = m[1] === "" ? 0 : Number(m[1]);
+  const frac = Number((m[2] ?? "").padEnd(2, "0"));
+  const cents = whole * 100 + frac;
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+/** Cents back to an input value: 1250 becomes "12.50". */
+export function centsInput(cents: number): string {
+  return `${Math.trunc(cents / 100)}.${String(cents % 100).padStart(2, "0")}`;
+}
+
+/** Basis points from a percent string: "12.5" becomes 1250. */
+export function parsePercent(input: string): number | null {
+  const m = /^(\d{1,3})(?:\.(\d{0,2}))?$/.exec(input.trim().replace(/%$/, ""));
+  if (!m) return null;
+  const bp = Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0"));
+  return bp > 0 && bp <= 10000 ? bp : null;
+}
+
+export function percent(bp: number): string {
+  const s = (bp / 100).toFixed(2).replace(/\.?0+$/, "");
+  return `${s}%`;
+}
+
+export function qty(n: number): string {
+  return n.toLocaleString("en-SG");
+}
+
+/** A date input value (yyyy-mm-dd) in local time. */
+export function dateInput(ms: number | null): string {
+  if (ms == null) return "";
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** Start (or end) of the local day for a date input value. */
+export function fromDateInput(v: string, endOfDay = false): number | null {
+  if (!v) return null;
+  const [y, m, d] = v.split("-").map(Number);
+  const t = endOfDay ? new Date(y, m - 1, d, 23, 59, 59, 999) : new Date(y, m - 1, d);
+  return t.getTime();
+}
+
+export function bytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}

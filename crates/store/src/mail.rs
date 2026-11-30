@@ -7,7 +7,7 @@ use sqlx::{QueryBuilder, Sqlite};
 use uuid::Uuid;
 
 use crate::audit::insert_audit;
-use crate::{db_err, now_ms, Actor, Db};
+use crate::{db_err, like_pattern, now_ms, Actor, Db};
 
 /// A parsed message, ready to store. `ps-mail` fills this in.
 #[derive(Debug, Clone)]
@@ -237,19 +237,6 @@ impl From<SummaryRow> for MessageSummary {
             triage,
         }
     }
-}
-
-/// Escapes `%`, `_` and `\` for a LIKE pattern that uses `ESCAPE '\'`.
-fn like_pattern(s: &str) -> String {
-    let mut out = String::from("%");
-    for c in s.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('%');
-    out
 }
 
 impl Db {
@@ -588,6 +575,28 @@ impl Db {
             body_html,
             attachments: serde_json::from_str(&attachments)?,
         })
+    }
+
+    /// Recent mail from a customer's email address or domains.
+    pub async fn customer_messages(
+        &self,
+        customer_id: &str,
+        limit: u32,
+    ) -> Result<Vec<MessageSummary>> {
+        let sql = format!(
+            "SELECT {SUMMARY_COLS} FROM messages m LEFT JOIN triage t ON t.message_id = m.id
+             WHERE lower(m.from_addr) = (SELECT email FROM customers WHERE id = ?1 AND email != '')
+                OR substr(lower(m.from_addr), instr(m.from_addr, '@') + 1) IN (
+                    SELECT domain FROM customer_domains WHERE customer_id = ?1)
+             ORDER BY date DESC, m.id DESC LIMIT ?2"
+        );
+        let rows: Vec<SummaryRow> = sqlx::query_as(&sql)
+            .bind(customer_id)
+            .bind(limit as i64)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)?;
+        Ok(rows.into_iter().map(Into::into).collect())
     }
 
     /// Marks a message done in the app, or brings it back to the inbox.
@@ -1112,5 +1121,33 @@ mod tests {
         db.save_triage(&id, &triage(true, 1)).await.unwrap();
         db.delete_account(&acc).await.unwrap();
         assert_eq!(db.mail_counts().await.unwrap().inbox, 0);
+    }
+
+    #[tokio::test]
+    async fn customer_messages_match_email_and_domain() {
+        let (db, acc) = setup().await;
+        db.insert_message(&new_message(&acc, 1, "Quote please"))
+            .await
+            .unwrap();
+        let mut other = new_message(&acc, 2, "Hello");
+        other.from.addr = "Boss@Customer.sg".into();
+        db.insert_message(&other).await.unwrap();
+        let mut stranger = new_message(&acc, 3, "Spam");
+        stranger.from.addr = "x@else.sg".into();
+        db.insert_message(&stranger).await.unwrap();
+
+        let mut c = ps_core::Customer::empty();
+        c.company = "Customer Pte Ltd".into();
+        c.email = "meiling@customer.sg".into();
+        let c = db.save_customer(&c).await.unwrap();
+        let only_email = db.customer_messages(&c.id, 10).await.unwrap();
+        assert_eq!(only_email.len(), 1);
+
+        let mut with_domain = c.clone();
+        with_domain.domains = vec!["customer.sg".into()];
+        db.save_customer(&with_domain).await.unwrap();
+        let all = db.customer_messages(&c.id, 10).await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].subject, "Hello");
     }
 }
