@@ -80,6 +80,21 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         commands::open_document,
         commands::search_all,
         commands::list_models,
+        commands::draft_reply,
+        commands::get_draft,
+        commands::list_drafts,
+        commands::save_draft,
+        commands::approve_draft,
+        commands::send_draft,
+        commands::reopen_draft,
+        commands::discard_draft,
+        commands::review_counts,
+        commands::lookup,
+        commands::list_questions,
+        commands::questions_by_ids,
+        commands::answer_question,
+        commands::dismiss_question,
+        commands::list_drives,
     ])
 }
 

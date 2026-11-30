@@ -40,12 +40,91 @@ fn hidden(name: &str) -> bool {
     name.starts_with('.') || name.starts_with("~$")
 }
 
+/// Folders that never hold the user's business files, skipped at any
+/// depth. Compared without case.
+const SKIP_ANYWHERE: &[&str] = &[
+    "$recycle.bin",
+    "system volume information",
+    "appdata",
+    "node_modules",
+    "__pycache__",
+    "site-packages",
+    "windowsapps",
+];
+
+/// System folders at the top of a drive, skipped there only, so a
+/// "Library" or "Applications" folder deeper down is still read.
+const SKIP_AT_TOP: &[&str] = &[
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "recovery",
+    "perflogs",
+    "msocache",
+    "intel",
+    "drivers",
+    "library",
+    "applications",
+    "system",
+    "private",
+    "cores",
+    "usr",
+    "bin",
+    "sbin",
+    "lib",
+    "lib64",
+    "etc",
+    "var",
+    "proc",
+    "sys",
+    "dev",
+    "run",
+    "snap",
+    "boot",
+    "opt",
+    "tmp",
+];
+
+/// True for a folder the scan should not enter. `at_top` means the folder
+/// sits at the top of a drive or right inside a user's home folder, where
+/// system folders live. Elsewhere only [`SKIP_ANYWHERE`] applies, so a
+/// "System" folder inside the user's own business folder is still read.
+fn skip_dir(name: &str, at_top: bool) -> bool {
+    let n = name.to_lowercase();
+    SKIP_ANYWHERE.contains(&n.as_str()) || at_top && SKIP_AT_TOP.contains(&n.as_str())
+}
+
+/// True when `dir` is a user's home folder, such as `C:\Users\max`,
+/// `/Users/max` or `/home/max`.
+fn is_home(dir: &Path) -> bool {
+    dir.parent()
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .is_some_and(|n| n == "users" || n == "home")
+}
+
 fn list_files(root: &Path) -> Vec<Found> {
     let mut out = Vec::new();
+    let root_is_drive = root.parent().is_none();
     let walker = walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !hidden(&e.file_name().to_string_lossy()));
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy();
+            if hidden(&name) {
+                return false;
+            }
+            if e.file_type().is_dir() {
+                let at_top =
+                    (root_is_drive && e.depth() == 1) || e.path().parent().is_some_and(is_home);
+                return !skip_dir(&name, at_top);
+            }
+            true
+        });
     for entry in walker.flatten() {
         if !entry.file_type().is_file() {
             continue;
@@ -208,6 +287,53 @@ pub async fn scan_root(
 mod tests {
     use super::*;
     use crate::embed::HashEmbedder;
+
+    #[test]
+    fn skips_system_folders() {
+        assert!(skip_dir("Windows", true));
+        assert!(skip_dir("Program Files (x86)", true));
+        assert!(!skip_dir("Windows", false));
+        assert!(!skip_dir("System", false));
+        assert!(skip_dir("AppData", false));
+        assert!(skip_dir("node_modules", false));
+        assert!(!skip_dir("Price lists", true));
+        assert!(is_home(Path::new("/home/max")));
+        assert!(is_home(Path::new("/Users/max")));
+        assert!(!is_home(Path::new("/Users/max/Documents")));
+        assert!(!is_home(Path::new("/srv/shop")));
+    }
+
+    #[test]
+    fn walk_leaves_out_program_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // The root stands in for a home folder: root/Users/max.
+        let home = root.join("Users/max");
+        for d in [
+            "Users/max/Library/Caches",
+            "Users/max/Documents/Library",
+            "AppData/Local",
+            "Quotes/2024",
+            "Quotes/Windows",
+        ] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(home.join("Library/Caches/c.txt"), "x").unwrap();
+        std::fs::write(home.join("Documents/Library/l.txt"), "x").unwrap();
+        std::fs::write(root.join("AppData/Local/log.txt"), "x").unwrap();
+        std::fs::write(root.join("Quotes/2024/q1.txt"), "x").unwrap();
+        std::fs::write(root.join("Quotes/Windows/w.txt"), "x").unwrap();
+        let mut found: Vec<String> = list_files(&root).into_iter().map(|f| f.rel).collect();
+        found.sort();
+        assert_eq!(
+            found,
+            vec![
+                "Quotes/2024/q1.txt",
+                "Quotes/Windows/w.txt",
+                "Users/max/Documents/Library/l.txt"
+            ]
+        );
+    }
 
     struct Other;
     impl Embedder for Other {

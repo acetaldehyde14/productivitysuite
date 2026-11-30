@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, ArchiveRestore, Building2, ImageOff, Inbox as InboxIcon, Paperclip, RefreshCw, Sparkles, Tag, Undo2, UserPlus } from "lucide-react";
+import { Archive, ArchiveRestore, Building2, ImageOff, Inbox as InboxIcon, Paperclip, RefreshCw, Reply, Sparkles, Tag, Undo2, UserPlus } from "lucide-react";
 import { api, unwrap, type Category, type MailView, type MessageSummary } from "../api";
+import { DraftPanel } from "../components/DraftPanel";
 import { MailFrame } from "../components/MailFrame";
 import { Avatar, Button, CategoryTag, cx, Empty, Kbd, Notice, PriorityTag, Spinner, TopBar } from "../components/ui";
 import { CATEGORY, fullDate, senderName, shortDate } from "../lib/format";
@@ -191,6 +192,12 @@ function Row({ m, active, onClick }: { m: MessageSummary; active: boolean; onCli
 function Reader({ id, onToggleDone }: { id: string; onToggleDone: (m: MessageSummary) => void }) {
   const qc = useQueryClient();
   const msg = useQuery({ queryKey: ["message", id], queryFn: () => unwrap(api.getMessage(id)) });
+  const replyRef = useRef<HTMLDivElement>(null);
+  const [startDraft, setStartDraft] = useState(0);
+  const reply = () => {
+    replyRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    setStartDraft((n) => n + 1);
+  };
   const resort = useMutation({
     mutationFn: () => unwrap(api.retriage(id)),
     onSuccess: () => {
@@ -216,7 +223,9 @@ function Reader({ id, onToggleDone }: { id: string; onToggleDone: (m: MessageSum
           {resort.isPending ? "Sorting…" : "Sort again"}
         </Button>
         {resort.isError && <Notice kind="error">{resort.error.message}</Notice>}
-        <span className="ml-auto text-[11px] text-muted">Replies come in phase 3</span>
+        <Button variant="secondary" size="sm" className="ml-auto" onClick={reply} title="Draft a reply with AI. Nothing is sent until you approve it.">
+          <Reply size={13} /> Reply
+        </Button>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -284,6 +293,7 @@ function Reader({ id, onToggleDone }: { id: string; onToggleDone: (m: MessageSum
             <pre className="selectable whitespace-pre-wrap break-words font-sans text-[14px] leading-relaxed">{m.bodyText}</pre>
           )}
         </div>
+        <DraftPanel key={id} ref={replyRef} messageId={id} startSignal={startDraft} />
       </div>
       {m.handled && (
         <div className="flex items-center gap-2 border-t border-line bg-sunken px-5 py-2 text-xs text-ink-2">

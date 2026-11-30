@@ -468,6 +468,154 @@ async listModels(ai: AiSettings, localOnly: boolean) : Promise<Result<ModelList,
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Drafts a reply to one message now, with the user's optional notes on
+ * what it should say. Replaces any open draft for that message.
+ */
+async draftReply(messageId: string, instructions: string | null) : Promise<Result<ReplyDraft, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("draft_reply", { messageId, instructions }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The draft in play for a message, if any.
+ */
+async getDraft(messageId: string) : Promise<Result<ReplyDraft | null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_draft", { messageId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Drafts waiting on the user.
+ */
+async listDrafts() : Promise<Result<ReplyDraft[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_drafts") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Saves the user's edits. An approved draft goes back to draft.
+ */
+async saveDraft(id: string, content: DraftContent) : Promise<Result<ReplyDraft, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_draft", { id, content }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async approveDraft(id: string) : Promise<Result<ReplyDraft, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("approve_draft", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Sends an approved draft through the account's SMTP server. The store
+ * refuses unless the draft is approved and unchanged since.
+ */
+async sendDraft(id: string) : Promise<Result<ReplyDraft, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("send_draft", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Puts an approved draft, or one stuck mid send, back to draft.
+ */
+async reopenDraft(id: string) : Promise<Result<ReplyDraft, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("reopen_draft", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async discardDraft(id: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("discard_draft", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async reviewCounts() : Promise<Result<ReviewCounts, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("review_counts") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Looks up a price or fact in the product list, earlier answers and the
+ * indexed folders. When nothing settles it, a question is saved for the
+ * user to answer.
+ */
+async lookup(kind: LookupKind, item: string, qty: number, customerId: string | null) : Promise<Result<Lookup, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("lookup", { kind, item, qty, customerId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listQuestions(status: QuestionStatus | null) : Promise<Result<Question[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_questions", { status }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async questionsByIds(ids: string[]) : Promise<Result<Question[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("questions_by_ids", { ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async answerQuestion(id: string, answer: string) : Promise<Result<Question, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("answer_question", { id, answer }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async dismissQuestion(id: string) : Promise<Result<null, CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("dismiss_question", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Drives and top folders the user can add for search in one click.
+ */
+async listDrives() : Promise<Result<Drive[], CmdError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_drives") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -533,6 +681,10 @@ baseUrl: string;
  * Model name, such as `gpt-4o-mini` or `qwen2.5:7b`.
  */
 model: string }
+/**
+ * Something the user told the app before, in answer to a question.
+ */
+export type AnswerFact = { questionId: string; question: string; answer: string; answeredAt: number }
 export type AppInfo = { version: string; dataDir: string; database: string }
 /**
  * What the reader shows about an attachment. Opening attachments comes in
@@ -620,9 +772,39 @@ export type DigestItem = { messageId: string; priority: number; category: Catego
 ageDays: number }
 export type DocumentInfo = { id: string; rootId: string; relPath: string; name: string; ext: string; size: number; modifiedAt: number; status: string; error: string | null; chunkCount: number; indexedAt: number }
 /**
+ * The parts of a draft the user can change.
+ */
+export type DraftContent = { to: Address[]; cc: Address[]; subject: string; body: string }
+/**
+ * Where a reply draft is in its life.
+ */
+export type DraftStatus = 
+/**
+ * Written by the AI or edited by the user. Not yet approved.
+ */
+"draft" | 
+/**
+ * The user approved this exact content. Any edit sends it back to draft.
+ */
+"approved" | 
+/**
+ * A send started and has not finished.
+ */
+"sending" | "sent" | "discarded"
+export type Drive = { path: string; 
+/**
+ * What to call it, such as "C:", "Home" or "USB STICK".
+ */
+label: string }
+/**
  * A field a column can map to.
  */
 export type Field = "sku" | "name" | "description" | "unit" | "price" | "category" | "leadTimeDays" | "stockQty" | "location" | "customerCode" | "company" | "email" | "phone" | "address" | "taxId" | "paymentTerms" | "tier" | "minQty"
+/**
+ * A passage from an indexed file that may hold the answer. Shown to the
+ * user, never used as a price on its own.
+ */
+export type FileHint = { documentId: string; name: string; snippet: string }
 export type FileHit = ({ chunkId: number; documentId: string; name: string; relPath: string; page: number | null; text: string }) & { 
 /**
  * A short piece of the chunk around the first matching word.
@@ -658,6 +840,30 @@ export type IndexRoot = { id: string; path: string; lastScanAt: number | null; l
 export type Job = { id: string; kind: string; payload: JsonValue; status: JobStatus; attempts: number; maxAttempts: number; runAfter: number; lastError: string | null; createdAt: number }
 export type JobStatus = "queued" | "running" | "done" | "failed"
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+/**
+ * The result of looking one thing up.
+ */
+export type Lookup = { kind: LookupKind; 
+/**
+ * What was looked up, in the sender's words.
+ */
+item: string; qty: number; product: ProductFact | null; answer: AnswerFact | null; files: FileHint[]; 
+/**
+ * Set when the app had to ask the user.
+ */
+questionId: string | null }
+/**
+ * What a lookup is for.
+ */
+export type LookupKind = 
+/**
+ * The price of an item the sender named.
+ */
+"price" | 
+/**
+ * Any other fact the reply needs, such as a lead time.
+ */
+"info"
 /**
  * One mail account on the company's own server. Passwords are not
  * here. They live in the keychain under [`MailAccount::secret_name`] and,
@@ -788,6 +994,18 @@ export type ProductDetail = { row: ProductRow; stock: StockLevel[]; movements: S
  * those for every product.
  */
 rules: PriceRule[] }
+/**
+ * A product from the database with its price worked out in Rust.
+ */
+export type ProductFact = { productId: string; sku: string; name: string; unit: string; qty: number; unitPriceCents: number; lineTotalCents: number; 
+/**
+ * Which price rule applied, in plain words.
+ */
+explanation: string; 
+/**
+ * On hand less reserved, over all locations.
+ */
+available: number; leadTimeDays: number }
 export type ProductQuery = { 
 /**
  * Matches SKU, name and category.
@@ -826,6 +1044,39 @@ export type Protocol =
  * Inbox only, no flags, checked on a timer. Mail stays on the server.
  */
 "pop3"
+/**
+ * A question for the user.
+ */
+export type Question = { id: string; 
+/**
+ * The message that led to it, if any.
+ */
+messageId: string | null; kind: LookupKind; item: string; question: string; 
+/**
+ * File passages that may help the user answer.
+ */
+hints: FileHint[]; answer: string | null; status: QuestionStatus; createdAt: number; answeredAt: number | null }
+export type QuestionStatus = "open" | "answered" | "dismissed"
+/**
+ * A reply the AI drafted and the user may edit, approve and send.
+ */
+export type ReplyDraft = { id: string; messageId: string; accountId: string; to: Address[]; cc: Address[]; subject: string; body: string; status: DraftStatus; 
+/**
+ * What the app looked up while drafting.
+ */
+lookups: Lookup[]; model: string | null; approvedAt: number | null; sentAt: number | null; 
+/**
+ * Why the last send failed.
+ */
+lastError: string | null; createdAt: number; updatedAt: number }
+/**
+ * Counts for the sidebar.
+ */
+export type ReviewCounts = { 
+/**
+ * Drafts waiting for the user: draft, approved or stuck sending.
+ */
+drafts: number; openQuestions: number }
 /**
  * A row that could not be imported, with its spreadsheet row number.
  */
