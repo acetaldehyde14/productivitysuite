@@ -94,6 +94,11 @@ pub struct MailAccount {
     /// SMTP login name when the outgoing server has its own login and
     /// password. Empty means SMTP uses the incoming login and password.
     pub smtp_username: String,
+    /// Accept a certificate made out to a different server name, as long
+    /// as it is otherwise valid: issued by a trusted authority and not
+    /// expired. Shared hosts often serve the customer's domain with a
+    /// certificate for their own server. Off by default.
+    pub accept_any_cert_name: bool,
 }
 
 impl MailAccount {
@@ -128,7 +133,8 @@ impl MailAccount {
         if a.username.is_empty() {
             a.username = a.address.trim().to_string();
         }
-        a.address = a.address.trim().to_lowercase();
+        // Kept as typed. Keychain names lowercase it on their own.
+        a.address = a.address.trim().to_string();
         a.display_name = a.display_name.trim().to_string();
         a.incoming_host = a.incoming_host.trim().to_lowercase();
         a.smtp_host = a.smtp_host.trim().to_lowercase();
@@ -182,14 +188,15 @@ mod tests {
             smtp_port: 587,
             smtp_security: Security::StartTls,
             smtp_username: String::new(),
+            accept_any_cert_name: false,
         }
     }
 
     #[test]
     fn normalizes_and_defaults_username() {
         let a = sample().normalized().unwrap();
-        assert_eq!(a.address, "sales@example.com");
         // Kept as typed: some servers check the case.
+        assert_eq!(a.address, "Sales@Example.com");
         assert_eq!(a.username, "Sales@Example.com");
         assert_eq!(a.incoming_host, "mail.example.com");
         assert_eq!(a.secret_name(), "mail:sales@example.com");

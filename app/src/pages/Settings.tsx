@@ -32,6 +32,7 @@ const EMPTY: MailAccount = {
   smtpPort: 465,
   smtpSecurity: "tls",
   smtpUsername: "",
+  acceptAnyCertName: false,
 };
 
 type PortKind = Protocol | "smtp";
@@ -197,6 +198,13 @@ function MailAccountSection() {
           kind="smtp"
         />
       </div>
+
+      <Toggle
+        checked={draft.acceptAnyCertName}
+        onChange={(acceptAnyCertName) => set({ acceptAnyCertName })}
+        label="Accept a certificate for a different server name"
+        hint="For shared hosts whose certificate covers their own server name, not yours. The certificate must still be valid and unexpired. Someone on the same network could pretend to be your server with a certificate for another name, so leave this off if you can use the server name the certificate covers."
+      />
 
       <Toggle
         checked={separateSmtp}

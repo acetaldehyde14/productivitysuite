@@ -141,7 +141,9 @@ pub async fn connect(account: &MailAccount, password: &SecretString) -> Result<P
     let tcp = connect_tcp(&host, account.incoming_port).await?;
 
     let stream = match account.incoming_security {
-        Security::Tls => MailStream::Tls(Box::new(tls::upgrade(tcp, &host).await?)),
+        Security::Tls => MailStream::Tls(Box::new(
+            tls::upgrade(tcp, &host, account.accept_any_cert_name).await?,
+        )),
         Security::None => MailStream::Plain(tcp),
         Security::StartTls => {
             let mut plain = tokio::io::BufReader::new(tcp);
@@ -163,7 +165,7 @@ pub async fn connect(account: &MailAccount, password: &SecretString) -> Result<P
             if !plain.buffer().is_empty() {
                 return Err(Error::Mail(format!("{host} sent data before TLS started")));
             }
-            let tls = tls::upgrade(plain.into_inner(), &host).await?;
+            let tls = tls::upgrade(plain.into_inner(), &host, account.accept_any_cert_name).await?;
             return login(
                 PopSession {
                     io: BufStream::new(MailStream::Tls(Box::new(tls))),
@@ -387,6 +389,7 @@ mod tests {
             smtp_port: 25,
             smtp_security: Security::None,
             smtp_username: String::new(),
+            accept_any_cert_name: false,
         };
         let mut s = connect(&account, &SecretString::from("s3cret".to_string()))
             .await

@@ -677,7 +677,14 @@ username: string; incomingProtocol: Protocol; incomingHost: string; incomingPort
  * SMTP login name when the outgoing server has its own login and
  * password. Empty means SMTP uses the incoming login and password.
  */
-smtpUsername: string }
+smtpUsername: string; 
+/**
+ * Accept a certificate made out to a different server name, as long
+ * as it is otherwise valid: issued by a trusted authority and not
+ * expired. Shared hosts often serve the customer's domain with a
+ * certificate for their own server. Off by default.
+ */
+acceptAnyCertName: boolean }
 export type MailCounts = { inbox: number; unread: number; needsReply: number; untriaged: number }
 /**
  * Which messages a list shows.
