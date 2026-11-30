@@ -3,7 +3,7 @@
 //! Secrets only ever go in: there is no command that returns a stored
 //! password or API key to the UI.
 
-use ps_core::{MailAccount, Settings};
+use ps_core::{AiSettings, MailAccount, Settings};
 use ps_store::{
     Actor, AuditEntry, Digest, Job, MailCounts, MessageDetail, MessageQuery, MessageSummary, Triage,
 };
@@ -386,4 +386,29 @@ pub async fn test_ai(state: State<'_, AppState>) -> CmdResult<String> {
         p.model(),
         reply.trim().chars().take(60).collect::<String>()
     ))
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelList {
+    pub models: Vec<String>,
+    /// Why the provider's own list could not load. Suggestions still come back.
+    pub error: Option<String>,
+}
+
+/// Lists the models a provider offers, for the picker in Settings. Takes
+/// the unsaved form values, so the list updates as the user picks.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_models(
+    state: State<'_, AppState>,
+    ai: AiSettings,
+    local_only: bool,
+) -> CmdResult<ModelList> {
+    let key = match ai.provider.secret_name() {
+        Some(name) => with_vault(&state, move |v| v.get(name)).await?,
+        None => None,
+    };
+    let (models, error) = ps_llm::list_models(&ai, local_only, key).await;
+    Ok(ModelList { models, error })
 }

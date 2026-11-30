@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, XCircle } from "lucide-react";
+import { CheckCircle2, RefreshCw, XCircle } from "lucide-react";
 import { api, unwrap, type AiProvider, type ConnectionTest, type MailAccount, type Security, type Settings } from "../api";
 import { Button, Field, inputClass, Notice, Section, Toggle, TopBar } from "../components/ui";
 import { ago } from "../lib/format";
@@ -239,25 +239,99 @@ function ServerRow({
 
 // ---- app settings ----
 
-const PROVIDERS: { id: AiProvider; label: string; hint: string; model: string }[] = [
-  { id: "none", label: "Off", hint: "Mail still syncs. Nothing is sorted or summarized.", model: "" },
-  { id: "openAi", label: "OpenAI", hint: "Cloud. Mail text is sent to OpenAI for sorting.", model: "gpt-4o-mini" },
+type ProviderInfo = {
+  id: AiProvider;
+  label: string;
+  hint: string;
+  /** Models to offer before the live list loads. First is the default. */
+  models: string[];
+  cloud: boolean;
+  /** Keychain entry for the API key, when the provider uses one. */
+  keyName?: string;
+  keyLabel?: string;
+  keyHint?: string;
+  /** Show the server address field. Hosted services use their own. */
+  customUrl: boolean;
+  defaultUrl: string;
+  placeholderModel?: string;
+};
+
+// Keep in step with `AiProvider` in crates/core/src/ai.rs.
+const PROVIDERS: ProviderInfo[] = [
+  { id: "none", label: "Off", hint: "Mail still syncs. Nothing is sorted or summarized.", models: [], cloud: false, customUrl: false, defaultUrl: "" },
+  {
+    id: "anthropic",
+    label: "Claude",
+    hint: "Cloud. Mail text is sent to Anthropic for sorting.",
+    models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+    cloud: true,
+    keyName: "llm:anthropic",
+    keyLabel: "Anthropic API key",
+    keyHint: "Create one in the Claude Console under API keys. A Claude Pro or Max plan does not include API use.",
+    customUrl: false,
+    defaultUrl: "https://api.anthropic.com/v1",
+  },
+  {
+    id: "openAi",
+    label: "OpenAI",
+    hint: "Cloud. Mail text is sent to OpenAI for sorting.",
+    models: [],
+    cloud: true,
+    keyName: "llm:openai",
+    keyLabel: "OpenAI API key",
+    keyHint: "Create one on the OpenAI platform site. A ChatGPT plan does not include API use.",
+    customUrl: false,
+    defaultUrl: "https://api.openai.com/v1",
+  },
+  {
+    id: "xai",
+    label: "Grok",
+    hint: "Cloud. Mail text is sent to xAI for sorting.",
+    models: [],
+    cloud: true,
+    keyName: "llm:xai",
+    keyLabel: "xAI API key",
+    keyHint: "Create one in the xAI console.",
+    customUrl: false,
+    defaultUrl: "https://api.x.ai/v1",
+  },
+  {
+    id: "zai",
+    label: "Z.ai",
+    hint: "Cloud. Mail text is sent to Z.ai for sorting.",
+    models: ["glm-5.3", "glm-5.2", "glm-4.7"],
+    cloud: true,
+    keyName: "llm:zai",
+    keyLabel: "Z.ai API key",
+    keyHint: "Create one on the Z.ai platform. A GLM Coding Plan key only works in coding tools, so use a normal API key.",
+    customUrl: false,
+    defaultUrl: "https://api.z.ai/api/paas/v4",
+  },
   {
     id: "openAiCompatible",
     label: "Your own AI machine",
     hint: "Any server with an OpenAI compatible API, such as LM Studio, vLLM or llama.cpp.",
-    model: "qwen2.5-7b-instruct",
+    models: [],
+    cloud: false,
+    keyName: "llm:custom",
+    keyLabel: "API key (if your server needs one)",
+    customUrl: true,
+    defaultUrl: "http://localhost:8000/v1",
+    placeholderModel: "qwen2.5-7b-instruct",
   },
-  { id: "ollama", label: "Ollama", hint: "Ollama on this laptop or on another machine.", model: "qwen2.5:7b" },
+  {
+    id: "ollama",
+    label: "Ollama",
+    hint: "Ollama on this laptop or on another machine.",
+    models: [],
+    cloud: false,
+    customUrl: true,
+    defaultUrl: "http://localhost:11434",
+    placeholderModel: "qwen2.5:7b",
+  },
 ];
 
-const KEY_NAME: Partial<Record<AiProvider, string>> = { openAi: "llm:openai", openAiCompatible: "llm:custom" };
-const DEFAULT_URL: Record<AiProvider, string> = {
-  none: "",
-  openAi: "https://api.openai.com/v1",
-  openAiCompatible: "http://localhost:8000/v1",
-  ollama: "http://localhost:11434",
-};
+const providerInfo = (id: AiProvider) => PROVIDERS.find((p) => p.id === id) ?? PROVIDERS[0];
 
 function AppSettings() {
   const qc = useQueryClient();
@@ -282,8 +356,7 @@ function AppSettings() {
   const set = (patch: Partial<Settings>) => setDraft({ ...draft, ...patch });
   const setGst = (patch: Partial<Settings["gst"]>) => setDraft({ ...draft, gst: { ...draft.gst, ...patch } });
   const setAi = (patch: Partial<Settings["ai"]>) => setDraft({ ...draft, ai: { ...draft.ai, ...patch } });
-  const provider = PROVIDERS.find((p) => p.id === draft.ai.provider)!;
-  const keyName = KEY_NAME[draft.ai.provider];
+  const provider = providerInfo(draft.ai.provider);
   const dirty = JSON.stringify(draft) !== JSON.stringify(settings.data);
 
   return (
@@ -301,8 +374,11 @@ function AppSettings() {
                 <button
                   key={p.id}
                   type="button"
-                  disabled={draft.localOnly && p.id === "openAi"}
-                  onClick={() => setAi({ provider: p.id, model: draft.ai.model || p.model, baseUrl: "" })}
+                  disabled={draft.localOnly && p.cloud}
+                  onClick={() => {
+                    // Model names never carry over between providers.
+                    if (p.id !== draft.ai.provider) setAi({ provider: p.id, model: p.models[0] ?? "", baseUrl: "" });
+                  }}
                   className={`h-8 rounded-md border px-3 text-[13px] disabled:opacity-40 ${
                     draft.ai.provider === p.id ? "border-accent bg-accent-soft font-medium text-ink" : "border-line text-ink-2 hover:bg-hover"
                   }`}
@@ -312,22 +388,22 @@ function AppSettings() {
               ))}
             </div>
           </Field>
+          {provider.keyName && <SecretRow name={provider.keyName} label={provider.keyLabel!} hint={provider.keyHint} />}
           {draft.ai.provider !== "none" && (
-            <div className="grid grid-cols-2 gap-4">
-              <Field label="Server address" hint="Leave empty for the default.">
-                <input
-                  className={inputClass}
-                  value={draft.ai.baseUrl}
-                  placeholder={DEFAULT_URL[draft.ai.provider]}
-                  onChange={(e) => setAi({ baseUrl: e.target.value })}
-                />
-              </Field>
-              <Field label="Model">
-                <input className={inputClass} value={draft.ai.model} placeholder={provider.model} onChange={(e) => setAi({ model: e.target.value })} />
-              </Field>
+            <div className={provider.customUrl ? "grid grid-cols-2 gap-4" : ""}>
+              {provider.customUrl && (
+                <Field label="Server address" hint="Leave empty for the default.">
+                  <input
+                    className={inputClass}
+                    value={draft.ai.baseUrl}
+                    placeholder={provider.defaultUrl}
+                    onChange={(e) => setAi({ baseUrl: e.target.value })}
+                  />
+                </Field>
+              )}
+              <ModelPicker key={draft.ai.provider} ai={draft.ai} localOnly={draft.localOnly} info={provider} onChange={(model) => setAi({ model })} />
             </div>
           )}
-          {keyName && <SecretRow name={keyName} label={draft.ai.provider === "openAi" ? "OpenAI API key" : "API key (if your server needs one)"} />}
           {draft.ai.provider !== "none" && (
             <div className="flex items-center gap-2">
               <Button variant="secondary" onClick={() => testAi.mutate()} disabled={testAi.isPending || dirty}>
@@ -341,7 +417,9 @@ function AppSettings() {
           <div className="border-t border-line-soft pt-4">
             <Toggle
               checked={draft.localOnly}
-              onChange={(localOnly) => set({ localOnly, ai: localOnly && draft.ai.provider === "openAi" ? { ...draft.ai, provider: "none" } : draft.ai })}
+              onChange={(localOnly) =>
+                set({ localOnly, ai: localOnly && provider.cloud ? { ...draft.ai, provider: "none", model: "", baseUrl: "" } : draft.ai })
+              }
               label="Local only mode"
               hint="Turns off every cloud AI provider. Only models on this laptop or on your own AI machine are used."
             />
@@ -416,7 +494,91 @@ function AppSettings() {
   );
 }
 
-function SecretRow({ name, label }: { name: string; label: string }) {
+const OTHER = "__other__";
+
+/** Picks a model from the provider's own list, or takes a typed name. */
+function ModelPicker({
+  ai,
+  localOnly,
+  info,
+  onChange,
+}: {
+  ai: Settings["ai"];
+  localOnly: boolean;
+  info: ProviderInfo;
+  onChange: (model: string) => void;
+}) {
+  // Refetch when the saved key changes, so a new key shows its models.
+  const hasKey = useQuery({
+    queryKey: ["secret", info.keyName],
+    queryFn: () => unwrap(api.secretExists(info.keyName!)),
+    enabled: !!info.keyName,
+  });
+  const needsKey = info.cloud && !hasKey.data;
+  const list = useQuery({
+    queryKey: ["models", ai.provider, ai.baseUrl, hasKey.data ?? null],
+    queryFn: () => unwrap(api.listModels({ ...ai, model: "" }, localOnly)),
+    enabled: !info.keyName || hasKey.isSuccess,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+  const models = list.data?.models ?? info.models;
+  const [typing, setTyping] = useState(false);
+  const known = models.includes(ai.model);
+  const showInput = typing || models.length === 0 || (ai.model !== "" && !known);
+
+  // A fresh setup with no model yet takes the first one offered.
+  useEffect(() => {
+    if (!ai.model && models.length > 0 && !typing) onChange(models[0]);
+  }, [ai.model, models, typing, onChange]);
+
+  let hint: ReactNode = null;
+  if (list.isFetching) hint = "Loading the model list…";
+  else if (needsKey && info.models.length === 0) hint = "Save the API key to see the models your account can use.";
+  else if (list.data?.error) hint = `Could not load the full model list. ${list.data.error}`;
+  else if (list.isError) hint = list.error.message;
+
+  return (
+    <Field label="Model" hint={hint}>
+      <div className="flex gap-2">
+        {models.length > 0 && (
+          <select
+            className={`${inputClass} flex-1`}
+            value={showInput ? OTHER : ai.model}
+            onChange={(e) => {
+              if (e.target.value === OTHER) {
+                setTyping(true);
+              } else {
+                setTyping(false);
+                onChange(e.target.value);
+              }
+            }}
+          >
+            {models.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+            <option value={OTHER}>Other model…</option>
+          </select>
+        )}
+        {showInput && (
+          <input
+            className={`${inputClass} flex-1`}
+            value={ai.model}
+            placeholder={info.placeholderModel ?? "Model name"}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        )}
+        <Button variant="secondary" size="md" title="Reload the model list" onClick={() => list.refetch()} disabled={list.isFetching}>
+          <RefreshCw size={13} className={list.isFetching ? "animate-spin" : ""} />
+        </Button>
+      </div>
+    </Field>
+  );
+}
+
+function SecretRow({ name, label, hint }: { name: string; label: string; hint?: string }) {
   const qc = useQueryClient();
   const exists = useQuery({ queryKey: ["secret", name], queryFn: () => unwrap(api.secretExists(name)) });
   const [value, setValue] = useState("");
@@ -432,7 +594,10 @@ function SecretRow({ name, label }: { name: string; label: string }) {
   const remove = useMutation({ mutationFn: () => unwrap(api.deleteSecret(name)), onSettled: refresh });
 
   return (
-    <Field label={label} hint={exists.isError ? `Keychain unavailable: ${exists.error.message}` : "Stored in this computer's keychain. Never shown again."}>
+    <Field
+      label={label}
+      hint={exists.isError ? `Keychain unavailable: ${exists.error.message}` : `${hint ? `${hint} ` : ""}Stored in this computer's keychain. Never shown again.`}
+    >
       <div className="flex gap-2">
         <input
           className={`${inputClass} flex-1`}

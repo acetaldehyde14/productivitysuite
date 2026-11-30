@@ -1,6 +1,6 @@
 [package]
 name = "ps-llm"
-description = "One chat interface over OpenAI, OpenAI compatible servers and Ollama"
+description = "One chat interface over Claude, OpenAI, Grok, Z.ai, OpenAI compatible servers and Ollama"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
